@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import PostgresDsn, SecretStr, ValidationError, field_validator
+from pydantic import PostgresDsn, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -24,10 +24,15 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     database_url: SecretStr | None = None
+    test_database_url: SecretStr | None = None
 
-    @field_validator("database_url")
+    @field_validator("database_url", "test_database_url")
     @classmethod
-    def validate_database_url(cls, value: SecretStr | None) -> SecretStr | None:
+    def validate_database_url(
+        cls,
+        value: SecretStr | None,
+        info: ValidationInfo,
+    ) -> SecretStr | None:
         if value is None:
             return None
 
@@ -41,5 +46,8 @@ class Settings(BaseSettings):
 
         if dsn.path in (None, "", "/"):
             raise ValueError("Database name is required")
+
+        if info.field_name == "test_database_url" and dsn.path != "/careerpilot_test":
+            raise ValueError("Test database must be careerpilot_test")
 
         return value
