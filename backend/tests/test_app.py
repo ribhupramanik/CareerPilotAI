@@ -1,5 +1,7 @@
 from unittest.mock import Mock
+from uuid import UUID
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -82,3 +84,22 @@ def test_application_configures_logging_during_lifespan(monkeypatch):
         configure_logging_mock.return_value.info.assert_called_once_with("Application started")
 
     configure_logging_mock.return_value.info.assert_any_call("Application stopped")
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_status"),
+    [
+        ("/health", 200),
+        ("/nonexistent", 404),
+    ],
+)
+def test_application_responses_include_request_id(path, expected_status):
+    settings = Settings(_env_file=None)
+    application = create_app(settings)
+
+    client = TestClient(application)
+    response = client.get(path)
+
+    assert response.status_code == expected_status
+    assert "X-Request-ID" in response.headers
+    assert UUID(response.headers["X-Request-ID"]).version == 4

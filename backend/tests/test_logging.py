@@ -72,3 +72,31 @@ def test_formatter_includes_exception_information():
     assert payload["level"] == "ERROR"
     assert payload["message"] == "Configuration failed"
     assert "ValueError: Invalid configuration" in payload["exception"]
+
+
+def test_formatter_includes_allowed_http_metadata():
+    logger = logging.getLogger("careerpilot.http")
+
+    record = logger.makeRecord(
+        name=logger.name,
+        level=logging.INFO,
+        fn=__file__,
+        lno=1,
+        msg="Request completed",
+        args=(),
+        exc_info=None,
+        extra={
+            "method": "GET",
+            "status_code": 200,
+            "duration_ms": 12.5,
+            "email_body": "Sensitive test content",
+        },
+    )
+
+    formatter = JsonLogFormatter()
+    payload = json.loads(formatter.format(record))
+
+    assert payload["method"] == "GET"
+    assert payload["status_code"] == 200
+    assert payload["duration_ms"] == 12.5
+    assert "email_body" not in payload
