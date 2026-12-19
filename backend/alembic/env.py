@@ -2,8 +2,8 @@ from sqlalchemy import Connection
 
 from alembic import context
 from app.core.config import Settings
-from app.db.base import Base
 from app.db.session import create_database_engine
+from app.models import Base
 
 config = context.config
 target_metadata = Base.metadata
