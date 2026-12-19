@@ -1,0 +1,26 @@
+name: careerpilot
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg16
+    container_name: careerpilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${CAREERPILOT_POSTGRES_DB:-careerpilot}
+      POSTGRES_USER: ${CAREERPILOT_POSTGRES_USER:-careerpilot}
+      POSTGRES_PASSWORD: ${CAREERPILOT_POSTGRES_PASSWORD:?Database password is required}
+    ports:
+      - "127.0.0.1:${CAREERPILOT_POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  postgres_data:
