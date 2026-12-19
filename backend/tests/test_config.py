@@ -85,3 +85,46 @@ def test_settings_reject_invalid_log_level(monkeypatch):
 
     with pytest.raises(ValidationError, match="log_level"):
         Settings(_env_file=None)
+
+
+def test_settings_database_url_is_optional_by_default():
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url is None
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    [
+        "postgresql+psycopg://careerpilot:example-only@localhost:5435/careerpilot",
+        "postgresql://careerpilot:example-only@example.com/careerpilot?sslmode=require",
+    ],
+)
+def test_settings_loads_and_protects_database_url(monkeypatch, database_url):
+    monkeypatch.setenv("CAREERPILOT_DATABASE_URL", database_url)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url is not None
+    assert settings.database_url.get_secret_value() == database_url
+    assert str(settings.database_url) == "**********"
+    assert "example-only" not in repr(settings)
+    assert "example-only" not in settings.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    [
+        "sqlite:///careerpilot.db",
+        "not-a-valid-database-url",
+        "postgresql+asyncpg://careerpilot:example-only@localhost:5435/careerpilot",
+        "postgresql://careerpilot:example-only@localhost:5435",
+    ],
+)
+def test_settings_rejects_invalid_database_url(monkeypatch, database_url):
+    monkeypatch.setenv("CAREERPILOT_DATABASE_URL", database_url)
+
+    with pytest.raises(ValidationError, match="database_url") as exc_info:
+        Settings(_env_file=None)
+
+    assert "example-only" not in str(exc_info.value)
