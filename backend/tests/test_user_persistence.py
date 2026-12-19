@@ -2,16 +2,15 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
-from alembic import command
 from alembic.migration import MigrationContext
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
+from alembic import command
 from app.db.migrations import create_alembic_config
 from app.models import User
 
 PREVIOUS_REVISION = "0001_enable_pgvector"
-
 
 
 def test_user_can_be_persisted_and_retrieved(db_session):
