@@ -128,3 +128,54 @@ def test_settings_rejects_invalid_database_url(monkeypatch, database_url):
         Settings(_env_file=None)
 
     assert "example-only" not in str(exc_info.value)
+
+
+def test_settings_test_database_url_is_optional_by_default():
+    settings = Settings(_env_file=None)
+
+    assert settings.test_database_url is None
+
+
+def test_settings_loads_and_protects_test_database_url(monkeypatch):
+    development_url = (
+        "postgresql+psycopg://careerpilot:development-placeholder@localhost:5435/careerpilot"
+    )
+
+    test_url = "postgresql+psycopg://careerpilot:test-placeholder@localhost:5435/careerpilot_test"
+
+    monkeypatch.setenv("CAREERPILOT_DATABASE_URL", development_url)
+    monkeypatch.setenv("CAREERPILOT_TEST_DATABASE_URL", test_url)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url.get_secret_value() == development_url
+    assert settings.test_database_url.get_secret_value() == test_url
+
+    assert str(settings.test_database_url) == "**********"
+    assert "test-placeholder" not in repr(settings)
+    assert "test-placeholder" not in settings.model_dump_json()
+
+    assert settings.database_url != settings.test_database_url
+
+
+@pytest.mark.parametrize(
+    "test_database_url",
+    [
+        "postgresql+psycopg://careerpilot:example-only@localhost:5435/careerpilot",
+        "sqlite:///careerpilot_test.db",
+        "postgresql+psycopg://careerpilot:example-only@localhost:5435/",
+    ],
+)
+def test_settings_rejects_invalid_test_database_url(
+    monkeypatch,
+    test_database_url,
+):
+    monkeypatch.setenv(
+        "CAREERPILOT_TEST_DATABASE_URL",
+        test_database_url,
+    )
+
+    with pytest.raises(ValidationError, match="test_database_url") as exc_info:
+        Settings(_env_file=None)
+
+    assert "example-only" not in str(exc_info.value)
