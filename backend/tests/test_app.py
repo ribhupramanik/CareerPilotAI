@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -56,3 +58,27 @@ def test_create_app_loads_environment_settings_when_none_provided(monkeypatch):
     assert application.title == "CareerPilot Environment"
     assert application.version == "2.0.0"
     assert application.debug is False
+
+
+def test_application_configures_logging_during_lifespan(monkeypatch):
+    monkeypatch.setenv("CAREERPILOT_LOG_LEVEL", "DEBUG")
+
+    configure_logging_mock = Mock()
+
+    monkeypatch.setattr(
+        "app.main.configure_logging",
+        configure_logging_mock,
+        raising=False,
+    )
+
+    settings = Settings(_env_file=None)
+    application = create_app(settings)
+
+    configure_logging_mock.assert_not_called()
+
+    with TestClient(application):
+        configure_logging_mock.assert_called_once_with("DEBUG")
+
+        configure_logging_mock.return_value.info.assert_called_once_with("Application started")
+
+    configure_logging_mock.return_value.info.assert_any_call("Application stopped")

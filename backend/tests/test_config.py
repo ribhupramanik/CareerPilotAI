@@ -64,3 +64,24 @@ def test_settings_load_values_from_env_file(tmp_path):
 
     assert settings.environment == "test"
     assert settings.debug is True
+
+
+def test_settings_default_log_level_is_info():
+    settings = Settings(_env_file=None)
+
+    assert settings.log_level == "INFO"
+
+
+def test_settings_log_level_can_be_overridden(monkeypatch):
+    monkeypatch.setenv("CAREERPILOT_LOG_LEVEL", "DEBUG")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.log_level == "DEBUG"
+
+
+def test_settings_reject_invalid_log_level(monkeypatch):
+    monkeypatch.setenv("CAREERPILOT_LOG_LEVEL", "INVALID")
+
+    with pytest.raises(ValidationError, match="log_level"):
+        Settings(_env_file=None)
