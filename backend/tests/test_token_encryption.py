@@ -1,9 +1,10 @@
 import base64
 
 import pytest
-from app.core.encryption import TokenCipher, TokenEncryptionError
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+
+from app.core.encryption import TokenCipher, TokenEncryptionError
 
 
 @pytest.fixture
