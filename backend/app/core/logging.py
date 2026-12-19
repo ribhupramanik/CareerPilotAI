@@ -18,6 +18,10 @@ class JsonLogFormatter(logging.Formatter):
         if request_id is not None:
             payload["request_id"] = str(request_id)
 
+        for field in ("method", "status_code", "duration_ms"):
+            if field in record.__dict__:
+                payload[field] = record.__dict__[field]
+
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
 

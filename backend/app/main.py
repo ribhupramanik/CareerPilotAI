@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from app.core.config import Settings
 from app.core.logging import configure_logging
+from app.middleware.request_id import RequestIdMiddleware
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -26,6 +27,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         debug=resolved_settings.debug,
         lifespan=lifespan,
     )
+
+    application.add_middleware(RequestIdMiddleware)
 
     @application.get("/health")
     def health() -> dict[str, str]:
