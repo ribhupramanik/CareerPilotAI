@@ -33,3 +33,10 @@ class TokenCipher:
             raise TokenEncryptionError("Unable to decrypt OAuth token")
 
         return SecretStr(plaintext)
+
+
+def create_token_cipher(key: SecretStr | None) -> TokenCipher:
+    if key is None:
+        raise TokenEncryptionError("Token encryption key is not configured")
+
+    return TokenCipher(key)
