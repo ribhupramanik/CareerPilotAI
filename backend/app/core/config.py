@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import PostgresDsn, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.encryption import TokenCipher
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -25,6 +27,7 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     database_url: SecretStr | None = None
     test_database_url: SecretStr | None = None
+    token_encryption_key: SecretStr | None = None
 
     @field_validator("database_url", "test_database_url")
     @classmethod
@@ -49,5 +52,18 @@ class Settings(BaseSettings):
 
         if info.field_name == "test_database_url" and dsn.path != "/careerpilot_test":
             raise ValueError("Test database must be careerpilot_test")
+
+        return value
+
+    @field_validator("token_encryption_key")
+    @classmethod
+    def validate_token_encryption_key(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        if value is None or not value.get_secret_value():
+            return None
+
+        TokenCipher(value)
 
         return value
