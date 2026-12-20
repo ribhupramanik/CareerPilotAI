@@ -1,5 +1,6 @@
 from app.db.base import Base
 from app.models.connected_account import ConnectedAccount
+from app.models.login_identity import LoginIdentity
 from app.models.oauth_credential import OAuthCredential
 from app.models.oauth_transaction import OAuthTransaction
 from app.models.user import User
@@ -7,6 +8,7 @@ from app.models.user import User
 __all__ = [
     "Base",
     "ConnectedAccount",
+    "LoginIdentity",
     "OAuthCredential",
     "OAuthTransaction",
     "User",
