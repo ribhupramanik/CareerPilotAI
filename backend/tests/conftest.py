@@ -141,3 +141,29 @@ def oauth_transaction_session(oauth_transaction_connection):
         expire_on_commit=False,
     ) as session:
         yield session
+
+
+@pytest.fixture
+def login_identity_connection(oauth_transaction_connection):
+    connection = oauth_transaction_connection
+
+    config = create_alembic_config()
+    config.attributes["connection"] = connection
+
+    assert not inspect(connection).has_table("login_identities")
+
+    command.upgrade(config, "0006_create_login_identities")
+
+    assert inspect(connection).has_table("login_identities")
+
+    return connection
+
+
+@pytest.fixture
+def login_identity_session(login_identity_connection):
+    with Session(
+        bind=login_identity_connection,
+        join_transaction_mode="create_savepoint",
+        expire_on_commit=False,
+    ) as session:
+        yield session
