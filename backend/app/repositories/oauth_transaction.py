@@ -1,9 +1,11 @@
 import hashlib
 import json
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.google_oauth import (
@@ -11,12 +13,21 @@ from app.auth.google_oauth import (
     GoogleAuthorizationRequest,
     GoogleOAuthPurpose,
 )
-from app.core.encryption import TokenCipher
+from app.core.encryption import TokenCipher, TokenEncryptionError
 from app.models.oauth_transaction import OAuthTransaction
 
 
 class OAuthTransactionError(ValueError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumedOAuthTransaction:
+    purpose: GoogleOAuthPurpose
+    nonce_digest: str
+    code_verifier: SecretStr = field(repr=False)
+    initiating_user_id: UUID | None
+    expires_at: datetime
 
 
 def _digest(value: str) -> str:
@@ -112,3 +123,75 @@ class OAuthTransactionRepository:
 
         self._session.add(transaction)
         self._session.flush()
+
+    def _decrypt_verifier(
+        self,
+        transaction: OAuthTransaction,
+    ) -> SecretStr:
+        try:
+            decrypted = self._cipher.decrypt(
+                transaction.encrypted_code_verifier,
+            )
+
+            payload = json.loads(decrypted.get_secret_value())
+        except (TokenEncryptionError, json.JSONDecodeError):
+            raise OAuthTransactionError("Invalid encrypted OAuth transaction payload") from None
+
+        if not isinstance(payload, dict):
+            raise OAuthTransactionError("Invalid encrypted OAuth transaction payload")
+
+        verifier = payload.pop("code_verifier", None)
+
+        if not isinstance(verifier, str) or not verifier.strip():
+            raise OAuthTransactionError("Invalid encrypted OAuth transaction payload")
+
+        expected_context = _transaction_context(transaction)
+
+        if json.dumps(payload, sort_keys=True) != json.dumps(
+            expected_context,
+            sort_keys=True,
+        ):
+            raise OAuthTransactionError("OAuth transaction context mismatch")
+
+        return SecretStr(verifier)
+
+    def consume(
+        self,
+        *,
+        state: str,
+        browser_session_id: str,
+        initiating_user_id: UUID | None = None,
+    ) -> ConsumedOAuthTransaction | None:
+        statement = (
+            select(OAuthTransaction)
+            .where(
+                OAuthTransaction.state_digest == _digest(state),
+                OAuthTransaction.browser_session_digest == _digest(browser_session_id),
+                OAuthTransaction.initiating_user_id == initiating_user_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+        transaction = self._session.scalar(statement)
+
+        if transaction is None:
+            return None
+
+        if transaction.expires_at <= datetime.now(UTC):
+            return None
+
+        verifier = self._decrypt_verifier(transaction)
+
+        consumed = ConsumedOAuthTransaction(
+            purpose=GoogleOAuthPurpose(transaction.purpose),
+            nonce_digest=transaction.nonce_digest,
+            code_verifier=verifier,
+            initiating_user_id=transaction.initiating_user_id,
+            expires_at=transaction.expires_at,
+        )
+
+        self._session.delete(transaction)
+        self._session.flush()
+
+        return consumed

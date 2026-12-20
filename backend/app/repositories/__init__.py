@@ -4,6 +4,7 @@ from app.repositories.oauth_credential import (
     OAuthCredentialRepository,
 )
 from app.repositories.oauth_transaction import (
+    ConsumedOAuthTransaction,
     OAuthTransactionError,
     OAuthTransactionRepository,
 )
@@ -16,4 +17,5 @@ __all__ = [
     "UserRepository",
     "OAuthTransactionError",
     "OAuthTransactionRepository",
+    "ConsumedOAuthTransaction",
 ]
