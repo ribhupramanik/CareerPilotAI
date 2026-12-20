@@ -1,3 +1,8 @@
+from app.auth.google_identity import (
+    GoogleIdentity,
+    GoogleIdentityVerificationError,
+    GoogleIdentityVerifier,
+)
 from app.auth.google_oauth import (
     GoogleAuthorizationRequest,
     GoogleOAuthError,
@@ -18,4 +23,7 @@ __all__ = [
     "GoogleTokenClient",
     "GoogleTokenExchangeError",
     "GoogleTokenResponse",
+    "GoogleIdentity",
+    "GoogleIdentityVerificationError",
+    "GoogleIdentityVerifier",
 ]
