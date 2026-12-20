@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from cryptography import x509
 from cryptography.fernet import Fernet
@@ -14,6 +15,7 @@ from google.auth import crypt, jwt
 from google.auth.transport import Request, Response
 from pydantic import SecretStr
 
+from app.auth.google_certificate_transport import GoogleCertificateRequest
 from app.auth.google_identity import (
     GoogleIdentityVerificationError,
     GoogleIdentityVerifier,
@@ -412,3 +414,51 @@ def test_verifier_rejects_malformed_certificate_response(
             id_token=token,
             expected_nonce_digest=NONCE_DIGEST,
         )
+
+
+def test_google_identity_verification_with_httpx_certificate_transport(
+    google_settings,
+    trusted_certificate,
+    trusted_private_key,
+    signed_claims,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+
+        assert str(request.url) == CERTIFICATE_URL
+        assert request.method == "GET"
+
+        return httpx.Response(
+            200,
+            json={
+                KEY_ID: trusted_certificate,
+            },
+        )
+
+    token = create_signed_token(
+        trusted_private_key,
+        signed_claims,
+    )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        certificate_request = GoogleCertificateRequest(client)
+
+        verifier = GoogleIdentityVerifier(
+            google_settings,
+            certificate_request,
+        )
+
+        identity = verifier.verify(
+            id_token=token,
+            expected_nonce_digest=NONCE_DIGEST,
+        )
+
+    assert identity.subject == "google-signed-test-user"
+    assert identity.email == "candidate@example.com"
+    assert identity.display_name == "Verified Candidate"
+
+    assert len(requests) == 1
