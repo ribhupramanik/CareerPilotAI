@@ -71,7 +71,7 @@ class GoogleIdentityVerifier:
                 audience=client_id,
                 clock_skew_in_seconds=0,
             )
-        except (GoogleAuthError, ValueError, TypeError):
+        except (GoogleAuthError, ValueError, TypeError, KeyError):
             raise GoogleIdentityVerificationError("Google ID token verification failed") from None
 
         if not isinstance(claims, dict):

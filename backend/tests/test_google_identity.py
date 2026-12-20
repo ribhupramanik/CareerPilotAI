@@ -272,3 +272,27 @@ def test_verifier_handles_google_verification_failures(
         )
 
     assert ID_TOKEN.get_secret_value() not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "invalid_claims",
+    [
+        None,
+        [],
+    ],
+)
+def test_verifier_rejects_non_dictionary_identity_claims(
+    verifier,
+    token_verification,
+    invalid_claims,
+):
+    token_verification.return_value = invalid_claims
+
+    with pytest.raises(
+        GoogleIdentityVerificationError,
+        match="Invalid Google identity claims",
+    ):
+        verifier.verify(
+            id_token=ID_TOKEN,
+            expected_nonce_digest=NONCE_DIGEST,
+        )
