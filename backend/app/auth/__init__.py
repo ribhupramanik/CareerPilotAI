@@ -1,3 +1,7 @@
+from app.auth.google_certificate_transport import (
+    GoogleCertificateRequest,
+    GoogleCertificateResponse,
+)
 from app.auth.google_identity import (
     GoogleIdentity,
     GoogleIdentityVerificationError,
@@ -26,4 +30,6 @@ __all__ = [
     "GoogleIdentity",
     "GoogleIdentityVerificationError",
     "GoogleIdentityVerifier",
+    "GoogleCertificateRequest",
+    "GoogleCertificateResponse",
 ]
