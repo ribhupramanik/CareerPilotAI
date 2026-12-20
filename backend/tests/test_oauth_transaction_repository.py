@@ -939,3 +939,220 @@ def test_repository_rejects_ciphertext_from_another_transaction(
 
     assert consumed is not None
     assert consumed.code_verifier == another_authorization.code_verifier
+
+
+def freeze_repository_time(monkeypatch, verification_time):
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return verification_time
+
+    monkeypatch.setattr(
+        "app.repositories.oauth_transaction.datetime",
+        FrozenDatetime,
+    )
+
+
+def test_repository_deletes_only_expired_transactions(
+    repository,
+    oauth_transaction_session,
+    authorization_request,
+    monkeypatch,
+):
+    cutoff = authorization_request.expires_at - timedelta(minutes=4)
+
+    expired = replace(
+        authorization_request,
+        state="expired-transaction",
+        expires_at=cutoff - timedelta(seconds=1),
+    )
+
+    boundary = replace(
+        authorization_request,
+        state="boundary-transaction",
+        expires_at=cutoff,
+    )
+
+    active = replace(
+        authorization_request,
+        state="active-transaction",
+        expires_at=cutoff + timedelta(minutes=1),
+    )
+
+    for authorization in (expired, boundary, active):
+        repository.create(
+            authorization,
+            browser_session_id=BROWSER_SESSION_ID,
+        )
+
+    freeze_repository_time(monkeypatch, cutoff)
+
+    deleted_count = repository.delete_expired()
+
+    assert deleted_count == 2
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(expired.state),
+        )
+        is None
+    )
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(boundary.state),
+        )
+        is None
+    )
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(active.state),
+        )
+        is not None
+    )
+
+
+def test_repository_deletes_expired_transactions_in_bounded_batches(
+    repository,
+    oauth_transaction_session,
+    authorization_request,
+    monkeypatch,
+):
+    oldest = replace(
+        authorization_request,
+        state="oldest-transaction",
+        expires_at=authorization_request.expires_at - timedelta(minutes=2),
+    )
+
+    middle = replace(
+        authorization_request,
+        state="middle-transaction",
+        expires_at=authorization_request.expires_at - timedelta(minutes=1),
+    )
+
+    newest = replace(
+        authorization_request,
+        state="newest-transaction",
+    )
+
+    for authorization in (newest, oldest, middle):
+        repository.create(
+            authorization,
+            browser_session_id=BROWSER_SESSION_ID,
+        )
+
+    freeze_repository_time(
+        monkeypatch,
+        authorization_request.expires_at,
+    )
+
+    assert repository.delete_expired(limit=2) == 2
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(oldest.state),
+        )
+        is None
+    )
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(middle.state),
+        )
+        is None
+    )
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(newest.state),
+        )
+        is not None
+    )
+
+    assert repository.delete_expired(limit=2) == 1
+    assert repository.delete_expired(limit=2) == 0
+
+
+def test_repository_returns_zero_when_no_transactions_have_expired(
+    repository,
+    oauth_transaction_session,
+    authorization_request,
+):
+    repository.create(
+        authorization_request,
+        browser_session_id=BROWSER_SESSION_ID,
+    )
+
+    assert repository.delete_expired() == 0
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(authorization_request.state),
+        )
+        is not None
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_limit",
+    [
+        0,
+        -1,
+        1001,
+        True,
+        1.5,
+    ],
+)
+def test_repository_rejects_invalid_cleanup_batch_size(
+    repository,
+    invalid_limit,
+):
+    with pytest.raises(OAuthTransactionError):
+        repository.delete_expired(limit=invalid_limit)
+
+
+def test_repository_does_not_commit_expired_transaction_cleanup(
+    repository,
+    oauth_transaction_session,
+    authorization_request,
+    monkeypatch,
+):
+    repository.create(
+        authorization_request,
+        browser_session_id=BROWSER_SESSION_ID,
+    )
+
+    oauth_transaction_session.commit()
+
+    freeze_repository_time(
+        monkeypatch,
+        authorization_request.expires_at,
+    )
+
+    assert repository.delete_expired() == 1
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(authorization_request.state),
+        )
+        is None
+    )
+
+    oauth_transaction_session.rollback()
+
+    assert (
+        oauth_transaction_session.get(
+            OAuthTransaction,
+            digest(authorization_request.state),
+        )
+        is not None
+    )

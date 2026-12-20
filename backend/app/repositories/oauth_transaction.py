@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.auth.google_oauth import (
@@ -15,6 +15,9 @@ from app.auth.google_oauth import (
 )
 from app.core.encryption import TokenCipher, TokenEncryptionError
 from app.models.oauth_transaction import OAuthTransaction
+
+DEFAULT_CLEANUP_BATCH_SIZE = 500
+MAX_CLEANUP_BATCH_SIZE = 1000
 
 
 class OAuthTransactionError(ValueError):
@@ -195,3 +198,50 @@ class OAuthTransactionRepository:
         self._session.flush()
 
         return consumed
+
+    def delete_expired(
+        self,
+        *,
+        limit: int = DEFAULT_CLEANUP_BATCH_SIZE,
+    ) -> int:
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= MAX_CLEANUP_BATCH_SIZE
+        ):
+            raise OAuthTransactionError("Invalid OAuth transaction cleanup batch size")
+
+        expired_statement = (
+            select(OAuthTransaction.state_digest)
+            .where(
+                OAuthTransaction.expires_at <= datetime.now(UTC),
+            )
+            .order_by(
+                OAuthTransaction.expires_at,
+                OAuthTransaction.state_digest,
+            )
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+
+        expired_digests = self._session.scalars(
+            expired_statement,
+        ).all()
+
+        if not expired_digests:
+            return 0
+
+        delete_statement = (
+            delete(OAuthTransaction)
+            .where(
+                OAuthTransaction.state_digest.in_(expired_digests),
+            )
+            .returning(OAuthTransaction.state_digest)
+            .execution_options(synchronize_session="fetch")
+        )
+
+        deleted_digests = self._session.scalars(
+            delete_statement,
+        ).all()
+
+        return len(deleted_digests)
