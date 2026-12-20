@@ -115,3 +115,29 @@ def oauth_credential_session(oauth_credential_connection):
         expire_on_commit=False,
     ) as session:
         yield session
+
+
+@pytest.fixture
+def oauth_transaction_connection(oauth_credential_connection):
+    connection = oauth_credential_connection
+
+    config = create_alembic_config()
+    config.attributes["connection"] = connection
+
+    assert not inspect(connection).has_table("oauth_transactions")
+
+    command.upgrade(config, "0005_create_oauth_transactions")
+
+    assert inspect(connection).has_table("oauth_transactions")
+
+    return connection
+
+
+@pytest.fixture
+def oauth_transaction_session(oauth_transaction_connection):
+    with Session(
+        bind=oauth_transaction_connection,
+        join_transaction_mode="create_savepoint",
+        expire_on_commit=False,
+    ) as session:
+        yield session
