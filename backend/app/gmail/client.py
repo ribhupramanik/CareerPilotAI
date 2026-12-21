@@ -1,6 +1,7 @@
 import re
-from dataclasses import dataclass
-from typing import NoReturn
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, NoReturn
 
 import httpx
 from pydantic import SecretStr
@@ -13,6 +14,9 @@ DEFAULT_PAGE_SIZE = 100
 MAX_PAGE_SIZE = 500
 
 ACCESS_TOKEN_PATTERN = re.compile(r"[!-~]+")
+
+MESSAGE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+INTERNAL_DATE_PATTERN = re.compile(r"[0-9]+")
 
 QUOTA_ERROR_REASONS = (
     "rateLimitExceeded",
@@ -37,6 +41,10 @@ class GmailQuotaError(GmailAPIError):
     pass
 
 
+class GmailMessageNotFoundError(GmailAPIError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class GmailMessageReference:
     id: str
@@ -48,6 +56,16 @@ class GmailMessagePage:
     messages: tuple[GmailMessageReference, ...]
     next_page_token: str | None
     result_size_estimate: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class GmailMessage:
+    id: str
+    thread_id: str
+    internal_date: datetime
+    label_ids: tuple[str, ...]
+    snippet: str = field(repr=False)
+    payload: dict[str, Any] = field(repr=False)
 
 
 def _require_nonempty_string(
@@ -92,6 +110,9 @@ def _raise_gmail_http_error(
 ) -> NoReturn:
     if response.status_code == 401:
         raise GmailAuthenticationError("Gmail authentication failed")
+
+    if response.status_code == 404:
+        raise GmailMessageNotFoundError("Gmail message was not found")
 
     if response.status_code == 429:
         raise GmailQuotaError("Gmail API quota limit reached")
@@ -168,6 +189,77 @@ def _parse_message_page(
     )
 
 
+def _parse_internal_date(value: object) -> datetime:
+    if not isinstance(value, str) or INTERNAL_DATE_PATTERN.fullmatch(value) is None:
+        raise GmailAPIError("Invalid Gmail message timestamp")
+
+    try:
+        return datetime(
+            1970,
+            1,
+            1,
+            tzinfo=UTC,
+        ) + timedelta(milliseconds=int(value))
+
+    except (ValueError, OverflowError):
+        raise GmailAPIError("Invalid Gmail message timestamp") from None
+
+
+def _parse_message(
+    payload: object,
+    expected_message_id: str,
+) -> GmailMessage:
+    if not isinstance(payload, dict):
+        raise GmailAPIError("Invalid Gmail message response")
+
+    message_id = _require_nonempty_string(
+        payload.get("id"),
+        "Invalid Gmail message identifier",
+    )
+
+    if message_id != expected_message_id:
+        raise GmailAPIError("Gmail message identifier does not match request")
+
+    thread_id = _require_nonempty_string(
+        payload.get("threadId"),
+        "Invalid Gmail thread identifier",
+    )
+
+    internal_date = _parse_internal_date(payload.get("internalDate"))
+
+    raw_label_ids = payload.get("labelIds", [])
+
+    if not isinstance(raw_label_ids, list):
+        raise GmailAPIError("Invalid Gmail message labels")
+
+    label_ids = tuple(
+        _require_nonempty_string(
+            label_id,
+            "Invalid Gmail label identifier",
+        )
+        for label_id in raw_label_ids
+    )
+
+    snippet = payload.get("snippet", "")
+
+    if not isinstance(snippet, str):
+        raise GmailAPIError("Invalid Gmail message snippet")
+
+    message_payload = payload.get("payload")
+
+    if not isinstance(message_payload, dict):
+        raise GmailAPIError("Invalid Gmail message payload")
+
+    return GmailMessage(
+        id=message_id,
+        thread_id=thread_id,
+        internal_date=internal_date,
+        label_ids=label_ids,
+        snippet=snippet,
+        payload=message_payload,
+    )
+
+
 class GmailClient:
     def __init__(self, client: httpx.Client) -> None:
         self._client = client
@@ -211,6 +303,28 @@ class GmailClient:
         )
 
         return _parse_message_page(payload)
+
+    def get_message(
+        self,
+        *,
+        access_token: SecretStr,
+        message_id: str,
+    ) -> GmailMessage:
+        if not isinstance(message_id, str) or MESSAGE_ID_PATTERN.fullmatch(message_id) is None:
+            raise GmailAPIError("Invalid Gmail message identifier")
+
+        payload = self._get_json(
+            url=f"{GMAIL_MESSAGES_URL}/{message_id}",
+            access_token=access_token,
+            params={
+                "format": "full",
+            },
+        )
+
+        return _parse_message(
+            payload,
+            expected_message_id=message_id,
+        )
 
     def _get_json(
         self,
