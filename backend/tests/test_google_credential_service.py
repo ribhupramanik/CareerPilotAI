@@ -564,3 +564,41 @@ def test_service_rejects_already_expired_refreshed_access_token(
     stored = read_credentials(context)
 
     assert stored.refresh_token == NEW_REFRESH_TOKEN
+
+
+@pytest.mark.parametrize("known_expiry", [True, False])
+def test_service_updates_existing_refresh_token_expiry(
+    credential_context,
+    known_expiry,
+):
+    context = credential_context
+
+    seed_credentials(
+        context,
+        refresh_token_expires_at=(datetime.now(UTC) + timedelta(days=7) if known_expiry else None),
+    )
+
+    updated_expiry = datetime.now(UTC) + timedelta(days=3)
+
+    context.token_client.refresh_access_token.return_value = replace(
+        context.refresh_response,
+        refresh_token=None,
+        refresh_token_expires_at=updated_expiry,
+    )
+
+    token = get_access_token(context)
+
+    assert token == NEW_ACCESS_TOKEN
+
+    stored = read_credentials(context)
+
+    assert stored.access_token == NEW_ACCESS_TOKEN
+    assert stored.refresh_token == REFRESH_TOKEN
+
+    assert stored.refresh_token_expires_at == updated_expiry
+
+    assert stored.granted_scopes == (GMAIL_READ_SCOPE,)
+
+    context.token_client.refresh_access_token.assert_called_once_with(
+        refresh_token=REFRESH_TOKEN,
+    )

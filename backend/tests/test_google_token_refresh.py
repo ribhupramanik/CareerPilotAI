@@ -393,7 +393,7 @@ def test_refresh_rejects_missing_required_response_fields(
         {"scope": 42},
         {"scope": 'bad"scope'},
         {"refresh_token": None},
-        {"refresh_token_expires_in": 3600},
+        {"refresh_token_expires_in": -1},
         {
             "refresh_token": "rotated-token",
             "refresh_token_expires_in": -1,
@@ -416,3 +416,50 @@ def test_refresh_rejects_invalid_response_fields(
                 json=payload,
             ),
         )
+
+
+def test_refresh_accepts_updated_expiry_without_rotated_token():
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        google_client_id="test-google-client-id",
+        google_client_secret=SecretStr("test-google-client-secret"),
+        google_redirect_uri=("http://127.0.0.1:8000/auth/google/callback"),
+        token_encryption_key=SecretStr(Fernet.generate_key().decode("ascii")),
+    )
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "new-test-access-token",
+                "expires_in": 3600,
+                "refresh_token_expires_in": 259200,
+                "scope": ("openid email profile https://www.googleapis.com/auth/gmail.readonly"),
+                "token_type": "Bearer",
+                "id_token": "synthetic-id-token",
+            },
+        )
+
+    before = datetime.now(UTC)
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    ) as client:
+        result = GoogleTokenClient(
+            settings,
+            client,
+        ).refresh_access_token(
+            refresh_token=SecretStr("existing-test-refresh-token"),
+        )
+
+    after = datetime.now(UTC)
+
+    assert result.access_token == SecretStr("new-test-access-token")
+
+    assert result.refresh_token is None
+
+    assert (
+        before + timedelta(days=3) <= result.refresh_token_expires_at <= after + timedelta(days=3)
+    )
