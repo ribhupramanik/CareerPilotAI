@@ -19,6 +19,11 @@ from app.auth.google_oauth import (
     GoogleOAuthPurpose,
     create_google_authorization_request,
 )
+from app.auth.google_scopes import (
+    GoogleScopeError,
+    normalize_google_scopes,
+    validate_google_scopes,
+)
 from app.auth.google_token_client import (
     GoogleTokenClient,
     GoogleTokenExchangeError,
@@ -42,4 +47,7 @@ __all__ = [
     "GoogleAccountService",
     "GoogleSignInResult",
     "GoogleAccountLinkResult",
+    "GoogleScopeError",
+    "normalize_google_scopes",
+    "validate_google_scopes",
 ]
