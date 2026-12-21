@@ -7,6 +7,7 @@ import httpx
 from pydantic import SecretStr
 
 from app.auth.google_oauth import GoogleOAuthError
+from app.auth.google_scopes import GoogleScopeError, normalize_google_scopes
 from app.core.config import Settings
 
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -19,11 +20,29 @@ class GoogleTokenExchangeError(GoogleOAuthError):
     pass
 
 
+class GoogleTokenRefreshError(GoogleOAuthError):
+    pass
+
+
+class GoogleRefreshTokenRejectedError(GoogleTokenRefreshError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class GoogleTokenResponse:
     access_token: SecretStr = field(repr=False)
     refresh_token: SecretStr | None = field(repr=False)
     id_token: SecretStr = field(repr=False)
+    token_type: str
+    expires_at: datetime
+    refresh_token_expires_at: datetime | None
+    granted_scopes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class GoogleRefreshTokenResponse:
+    access_token: SecretStr = field(repr=False)
+    refresh_token: SecretStr | None = field(repr=False)
     token_type: str
     expires_at: datetime
     refresh_token_expires_at: datetime | None
@@ -116,6 +135,80 @@ def _parse_token_response(
     )
 
 
+def _parse_refresh_token_response(
+    payload: object,
+    requested_at: datetime,
+) -> GoogleRefreshTokenResponse:
+    if not isinstance(payload, dict):
+        raise GoogleTokenRefreshError("Invalid Google token refresh response")
+
+    try:
+        access_token = _required_secret(payload, "access_token")
+
+        token_type = payload.get("token_type")
+
+        if not isinstance(token_type, str) or token_type.lower() != "bearer":
+            raise GoogleTokenRefreshError("Unsupported Google token type")
+
+        expires_at = _calculate_expiry(
+            payload,
+            "expires_in",
+            requested_at,
+        )
+
+        scope = payload.get("scope")
+
+        if not isinstance(scope, str) or not scope.strip():
+            raise GoogleTokenRefreshError("Invalid Google token scopes")
+
+        granted_scopes = normalize_google_scopes(tuple(scope.split()))
+
+        refresh_token = None
+        refresh_token_expires_at = None
+
+        if "refresh_token" in payload:
+            refresh_token = _required_secret(
+                payload,
+                "refresh_token",
+            )
+
+        if "refresh_token_expires_in" in payload:
+            if refresh_token is None:
+                raise GoogleTokenRefreshError("Refresh token expiry requires a refresh token")
+
+            refresh_token_expires_at = _calculate_expiry(
+                payload,
+                "refresh_token_expires_in",
+                requested_at,
+            )
+
+    except (GoogleTokenExchangeError, GoogleScopeError):
+        raise GoogleTokenRefreshError("Invalid Google token refresh response") from None
+
+    return GoogleRefreshTokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_type="Bearer",
+        expires_at=expires_at,
+        refresh_token_expires_at=refresh_token_expires_at,
+        granted_scopes=granted_scopes,
+    )
+
+
+def _is_rejected_refresh_token(
+    response: httpx.Response,
+) -> bool:
+    if response.status_code != 400:
+        return False
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+
+    return isinstance(payload, dict) and payload.get("error") == "invalid_grant"
+
+
 class GoogleTokenClient:
     def __init__(
         self,
@@ -124,6 +217,59 @@ class GoogleTokenClient:
     ) -> None:
         self._settings = settings
         self._client = client
+
+    def refresh_access_token(
+        self,
+        *,
+        refresh_token: SecretStr,
+    ) -> GoogleRefreshTokenResponse:
+        client_id = self._settings.google_client_id
+        client_secret = self._settings.google_client_secret
+
+        if not all((client_id, client_secret)):
+            raise GoogleTokenRefreshError("Google OAuth is not configured")
+
+        token = refresh_token.get_secret_value()
+
+        if not token.strip():
+            raise GoogleTokenRefreshError("Invalid Google refresh token")
+
+        requested_at = datetime.now(UTC)
+
+        try:
+            response = self._client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "client_id": client_id,
+                    "client_secret": client_secret.get_secret_value(),
+                    "refresh_token": token,
+                    "grant_type": "refresh_token",
+                },
+                headers={
+                    "Accept": "application/json",
+                },
+                timeout=TOKEN_REQUEST_TIMEOUT,
+                follow_redirects=False,
+            )
+
+        except httpx.RequestError:
+            raise GoogleTokenRefreshError("Google token endpoint request failed") from None
+
+        if response.status_code != 200:
+            if _is_rejected_refresh_token(response):
+                raise GoogleRefreshTokenRejectedError("Google refresh token was rejected")
+
+            raise GoogleTokenRefreshError("Google token refresh failed")
+
+        try:
+            payload = response.json()
+        except ValueError:
+            raise GoogleTokenRefreshError("Invalid Google token refresh response") from None
+
+        return _parse_refresh_token_response(
+            payload,
+            requested_at,
+        )
 
     def exchange_code(
         self,
