@@ -261,3 +261,173 @@ def test_concurrent_google_sign_in(
         )
 
         assert accounts[0].email == expected_email
+
+
+def link_account_from_separate_session(
+    engine,
+    user_id,
+    identity,
+    backend_pids,
+):
+    with Session(engine) as session:
+        session.execute(text("SET LOCAL lock_timeout = '20s'"))
+
+        backend_pid = session.scalar(text("SELECT pg_backend_pid()"))
+
+        backend_pids.put(backend_pid)
+
+        service = GoogleAccountService(session)
+
+        result = service.link_account(
+            user_id=user_id,
+            identity=identity,
+        )
+
+        session.commit()
+
+        return result
+
+
+@pytest.mark.parametrize(
+    "same_owner",
+    [True, False],
+    ids=["same-owner", "different-owners"],
+)
+@pytest.mark.parametrize(
+    "first_commits",
+    [True, False],
+    ids=["first-commits", "first-rolls-back"],
+)
+def test_concurrent_google_account_linking(
+    account_concurrency_engine,
+    google_identity,
+    same_owner,
+    first_commits,
+):
+    engine = account_concurrency_engine
+
+    another_identity = GoogleIdentity(
+        subject="another-concurrent-owner",
+        email="another-concurrent-owner@example.com",
+        display_name="Another Owner",
+    )
+
+    integration_identity = GoogleIdentity(
+        subject="shared-concurrent-integration-subject",
+        email="shared-integration@example.com",
+        display_name=None,
+    )
+
+    with Session(engine) as setup_session:
+        service = GoogleAccountService(setup_session)
+
+        first_user = service.sign_in(google_identity)
+        second_user = service.sign_in(another_identity)
+
+        setup_session.commit()
+
+    first_owner_id = first_user.user_id
+
+    second_owner_id = first_user.user_id if same_owner else second_user.user_id
+
+    backend_pids = Queue(maxsize=1)
+    second_result = None
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with Session(engine) as first_session:
+            first_backend_pid = first_session.scalar(text("SELECT pg_backend_pid()"))
+
+            service = GoogleAccountService(first_session)
+
+            first_result = service.link_account(
+                user_id=first_owner_id,
+                identity=integration_identity,
+            )
+
+            assert first_result.is_new_account is True
+
+            future = executor.submit(
+                link_account_from_separate_session,
+                engine,
+                second_owner_id,
+                integration_identity,
+                backend_pids,
+            )
+
+            try:
+                second_backend_pid = backend_pids.get(
+                    timeout=5,
+                )
+
+                assert second_backend_pid != first_backend_pid
+
+                assert wait_until_session_is_blocked(
+                    engine,
+                    second_backend_pid,
+                    first_backend_pid,
+                )
+
+                assert not future.done()
+
+                if first_commits:
+                    first_session.commit()
+                else:
+                    first_session.rollback()
+            finally:
+                first_session.rollback()
+
+            if first_commits and not same_owner:
+                with pytest.raises(GoogleAccountError):
+                    future.result(timeout=10)
+            else:
+                second_result = future.result(
+                    timeout=10,
+                )
+
+    if first_commits:
+        expected_owner_id = first_owner_id
+        expected_account_id = first_result.connected_account_id
+
+        if same_owner:
+            assert second_result is not None
+            assert second_result.is_new_account is False
+
+            assert second_result.connected_account_id == expected_account_id
+    else:
+        assert second_result is not None
+        assert second_result.is_new_account is True
+
+        expected_owner_id = second_owner_id
+        expected_account_id = second_result.connected_account_id
+
+        assert expected_account_id != first_result.connected_account_id
+
+    with Session(engine) as verification_session:
+        users = verification_session.scalars(select(User)).all()
+
+        accounts = verification_session.scalars(select(ConnectedAccount)).all()
+
+        login_identities = verification_session.scalars(select(LoginIdentity)).all()
+
+        assert len(users) == 2
+        assert len(accounts) == 3
+        assert len(login_identities) == 2
+
+        linked_account = verification_session.scalars(
+            select(ConnectedAccount).where(
+                ConnectedAccount.provider == "google",
+                ConnectedAccount.provider_subject == integration_identity.subject,
+            )
+        ).one()
+
+        assert linked_account.id == expected_account_id
+        assert linked_account.user_id == expected_owner_id
+        assert linked_account.email == integration_identity.email
+
+        assert (
+            verification_session.get(
+                LoginIdentity,
+                linked_account.id,
+            )
+            is None
+        )

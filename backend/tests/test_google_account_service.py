@@ -760,3 +760,201 @@ def test_service_does_not_commit_google_account_linking(
         )
         is not None
     )
+
+
+def test_service_rejects_account_removed_during_linking(
+    service,
+    login_identity_session,
+    google_identity,
+    monkeypatch,
+):
+    session = login_identity_session
+
+    result = service.sign_in(google_identity)
+
+    account = session.get(
+        ConnectedAccount,
+        result.connected_account_id,
+    )
+
+    session.delete(account)
+    session.flush()
+
+    monkeypatch.setattr(
+        service,
+        "_find_google_account",
+        lambda identity: account,
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.link_account(
+            user_id=result.user_id,
+            identity=google_identity,
+        )
+
+
+def test_service_rejects_failed_linked_account_email_update(
+    service,
+    login_identity_session,
+    google_identity,
+    monkeypatch,
+):
+    result = service.sign_in(google_identity)
+
+    updated_identity = replace(
+        google_identity,
+        email="changed-linked-email@example.com",
+    )
+
+    monkeypatch.setattr(
+        service._accounts,
+        "update_email",
+        lambda **kwargs: None,
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.link_account(
+            user_id=result.user_id,
+            identity=updated_identity,
+        )
+
+    account = login_identity_session.get(
+        ConnectedAccount,
+        result.connected_account_id,
+    )
+
+    assert account.email == google_identity.email
+
+
+def test_service_propagates_unexpected_linking_integrity_error(
+    service,
+    login_identity_session,
+    google_identity,
+):
+    session = login_identity_session
+
+    result = service.sign_in(google_identity)
+
+    integration_identity = replace(
+        google_identity,
+        subject="invalid-integration-subject",
+        email="invalid-integration@example.com",
+    )
+
+    def invalidate_account_owner(
+        session,
+        flush_context,
+        instances,
+    ):
+        for record in session.new:
+            if isinstance(record, ConnectedAccount):
+                record.user_id = uuid4()
+
+    event.listen(
+        session,
+        "before_flush",
+        invalidate_account_owner,
+    )
+
+    try:
+        with pytest.raises(IntegrityError) as error:
+            service.link_account(
+                user_id=result.user_id,
+                identity=integration_identity,
+            )
+    finally:
+        event.remove(
+            session,
+            "before_flush",
+            invalidate_account_owner,
+        )
+
+    assert error.value.orig.diag.constraint_name == ("fk_connected_accounts_user_id_users")
+
+    assert count_records(session, User) == 1
+    assert count_records(session, ConnectedAccount) == 1
+    assert count_records(session, LoginIdentity) == 1
+
+
+def test_service_rejects_unresolvable_account_linking_conflict(
+    service,
+    login_identity_session,
+    google_identity,
+    monkeypatch,
+):
+    result = service.sign_in(google_identity)
+
+    monkeypatch.setattr(
+        service,
+        "_find_google_account",
+        lambda identity: None,
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.link_account(
+            user_id=result.user_id,
+            identity=google_identity,
+        )
+
+    assert (
+        count_records(
+            login_identity_session,
+            ConnectedAccount,
+        )
+        == 1
+    )
+
+    assert (
+        count_records(
+            login_identity_session,
+            LoginIdentity,
+        )
+        == 1
+    )
+
+
+def test_service_recovers_owned_account_from_linking_conflict(
+    service,
+    login_identity_session,
+    google_identity,
+    monkeypatch,
+):
+    result = service.sign_in(google_identity)
+
+    original_lookup = service._find_google_account
+
+    lookup_count = 0
+
+    def simulated_stale_lookup(identity):
+        nonlocal lookup_count
+
+        lookup_count += 1
+
+        if lookup_count == 1:
+            return None
+
+        return original_lookup(identity)
+
+    monkeypatch.setattr(
+        service,
+        "_find_google_account",
+        simulated_stale_lookup,
+    )
+
+    linked = service.link_account(
+        user_id=result.user_id,
+        identity=google_identity,
+    )
+
+    assert linked.is_new_account is False
+    assert linked.connected_account_id == result.connected_account_id
+    assert linked.user_id == result.user_id
+    assert lookup_count == 2
+
+    assert (
+        count_records(
+            login_identity_session,
+            ConnectedAccount,
+        )
+        == 1
+    )
