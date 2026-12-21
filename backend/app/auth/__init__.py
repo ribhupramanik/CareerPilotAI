@@ -1,5 +1,6 @@
 from app.auth.google_account_service import (
     GoogleAccountError,
+    GoogleAccountLinkResult,
     GoogleAccountService,
     GoogleSignInResult,
 )
@@ -40,4 +41,5 @@ __all__ = [
     "GoogleAccountError",
     "GoogleAccountService",
     "GoogleSignInResult",
+    "GoogleAccountLinkResult",
 ]

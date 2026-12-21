@@ -392,3 +392,371 @@ def test_service_propagates_unexpected_integrity_error(
     assert count_records(session, User) == 0
     assert count_records(session, ConnectedAccount) == 0
     assert count_records(session, LoginIdentity) == 0
+
+
+def test_service_links_new_google_integration_account(
+    service,
+    login_identity_session,
+    google_identity,
+):
+    session = login_identity_session
+
+    sign_in_result = service.sign_in(google_identity)
+
+    integration_identity = GoogleIdentity(
+        subject="secondary-google-account",
+        email="job-applications@example.com",
+        display_name="Job Applications",
+    )
+
+    linked = service.link_account(
+        user_id=sign_in_result.user_id,
+        identity=integration_identity,
+    )
+
+    assert linked.is_new_account is True
+    assert linked.user_id == sign_in_result.user_id
+
+    assert linked.connected_account_id != sign_in_result.connected_account_id
+
+    account = session.get(
+        ConnectedAccount,
+        linked.connected_account_id,
+    )
+
+    assert account is not None
+    assert account.user_id == sign_in_result.user_id
+    assert account.provider == "google"
+    assert account.provider_subject == integration_identity.subject
+    assert account.email == integration_identity.email
+
+    assert (
+        session.get(
+            LoginIdentity,
+            linked.connected_account_id,
+        )
+        is None
+    )
+
+    assert count_records(session, User) == 1
+    assert count_records(session, ConnectedAccount) == 2
+    assert count_records(session, LoginIdentity) == 1
+    assert count_records(session, OAuthCredential) == 0
+
+
+@pytest.mark.parametrize(
+    "account_kind",
+    ["login", "integration"],
+)
+@pytest.mark.parametrize(
+    "change_email",
+    [False, True],
+)
+def test_service_reconnects_existing_owned_google_account(
+    service,
+    login_identity_session,
+    google_identity,
+    account_kind,
+    change_email,
+):
+    session = login_identity_session
+
+    sign_in_result = service.sign_in(google_identity)
+
+    if account_kind == "login":
+        identity = google_identity
+        account_id = sign_in_result.connected_account_id
+    else:
+        identity = replace(
+            google_identity,
+            subject="secondary-google-subject",
+            email="secondary@example.com",
+        )
+
+        first_link = service.link_account(
+            user_id=sign_in_result.user_id,
+            identity=identity,
+        )
+
+        account_id = first_link.connected_account_id
+
+    reconnect_identity = (
+        replace(
+            identity,
+            email="updated-integration@example.com",
+        )
+        if change_email
+        else identity
+    )
+
+    linked = service.link_account(
+        user_id=sign_in_result.user_id,
+        identity=reconnect_identity,
+    )
+
+    assert linked.is_new_account is False
+    assert linked.user_id == sign_in_result.user_id
+    assert linked.connected_account_id == account_id
+
+    account = session.get(ConnectedAccount, account_id)
+
+    assert account.email == reconnect_identity.email
+
+    user = session.get(User, sign_in_result.user_id)
+
+    assert user.email == google_identity.email
+    assert user.display_name == google_identity.display_name
+
+    login_identity = session.get(
+        LoginIdentity,
+        account_id,
+    )
+
+    if account_kind == "login":
+        assert login_identity is not None
+    else:
+        assert login_identity is None
+
+    assert count_records(session, User) == 1
+    assert count_records(session, LoginIdentity) == 1
+
+
+def test_service_links_distinct_google_subject_with_shared_email(
+    service,
+    login_identity_session,
+    google_identity,
+):
+    session = login_identity_session
+
+    first_user = service.sign_in(google_identity)
+
+    another_identity = GoogleIdentity(
+        subject="another-user-primary-google-subject",
+        email="another-user@example.com",
+        display_name="Another User",
+    )
+
+    another_user = service.sign_in(another_identity)
+
+    integration_identity = GoogleIdentity(
+        subject="distinct-integration-google-subject",
+        email=another_identity.email,
+        display_name=None,
+    )
+
+    linked = service.link_account(
+        user_id=first_user.user_id,
+        identity=integration_identity,
+    )
+
+    assert linked.is_new_account is True
+    assert linked.user_id == first_user.user_id
+    assert linked.user_id != another_user.user_id
+
+    account = session.get(
+        ConnectedAccount,
+        linked.connected_account_id,
+    )
+
+    assert account.provider_subject == integration_identity.subject
+    assert account.email == another_identity.email
+
+    assert (
+        session.get(
+            LoginIdentity,
+            linked.connected_account_id,
+        )
+        is None
+    )
+
+    assert count_records(session, User) == 2
+    assert count_records(session, ConnectedAccount) == 3
+    assert count_records(session, LoginIdentity) == 2
+
+
+@pytest.mark.parametrize(
+    "account_kind",
+    ["login", "integration"],
+)
+def test_service_rejects_google_account_owned_by_another_user(
+    service,
+    login_identity_session,
+    google_identity,
+    account_kind,
+):
+    session = login_identity_session
+
+    first_user = service.sign_in(google_identity)
+
+    another_identity = GoogleIdentity(
+        subject="another-owner-google-subject",
+        email="another-owner@example.com",
+        display_name="Another Owner",
+    )
+
+    another_user = service.sign_in(another_identity)
+
+    if account_kind == "login":
+        target_identity = another_identity
+        target_account_id = another_user.connected_account_id
+    else:
+        target_identity = GoogleIdentity(
+            subject="another-owner-integration-subject",
+            email="another-owner-integration@example.com",
+            display_name=None,
+        )
+
+        linked = service.link_account(
+            user_id=another_user.user_id,
+            identity=target_identity,
+        )
+
+        target_account_id = linked.connected_account_id
+
+    modified_identity = replace(
+        target_identity,
+        email="affiliation-changed@example.com",
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.link_account(
+            user_id=first_user.user_id,
+            identity=modified_identity,
+        )
+
+    account = session.get(
+        ConnectedAccount,
+        target_account_id,
+    )
+
+    assert account.user_id == another_user.user_id
+    assert account.email == target_identity.email
+
+    assert count_records(session, User) == 2
+    assert count_records(session, LoginIdentity) == 2
+
+
+@pytest.mark.parametrize(
+    "already_connected",
+    [False, True],
+)
+def test_service_rejects_account_linking_for_nonexistent_user(
+    service,
+    login_identity_session,
+    google_identity,
+    already_connected,
+):
+    session = login_identity_session
+
+    if already_connected:
+        service.sign_in(google_identity)
+
+    initial_user_count = count_records(session, User)
+
+    initial_account_count = count_records(
+        session,
+        ConnectedAccount,
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.link_account(
+            user_id=uuid4(),
+            identity=google_identity,
+        )
+
+    assert count_records(session, User) == initial_user_count
+
+    assert count_records(session, ConnectedAccount) == initial_account_count
+
+
+def test_linked_integration_account_cannot_authenticate_user(
+    service,
+    login_identity_session,
+    google_identity,
+):
+    session = login_identity_session
+
+    sign_in_result = service.sign_in(google_identity)
+
+    integration_identity = GoogleIdentity(
+        subject="integration-only-google-subject",
+        email="integration-only@example.com",
+        display_name=None,
+    )
+
+    linked = service.link_account(
+        user_id=sign_in_result.user_id,
+        identity=integration_identity,
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.sign_in(integration_identity)
+
+    assert (
+        session.get(
+            LoginIdentity,
+            linked.connected_account_id,
+        )
+        is None
+    )
+
+    assert count_records(session, User) == 1
+    assert count_records(session, ConnectedAccount) == 2
+    assert count_records(session, LoginIdentity) == 1
+
+
+def test_service_does_not_commit_google_account_linking(
+    service,
+    login_identity_session,
+    google_identity,
+):
+    session = login_identity_session
+
+    sign_in_result = service.sign_in(google_identity)
+
+    session.commit()
+
+    integration_identity = GoogleIdentity(
+        subject="rollback-integration-subject",
+        email="rollback-integration@example.com",
+        display_name=None,
+    )
+
+    linked = service.link_account(
+        user_id=sign_in_result.user_id,
+        identity=integration_identity,
+    )
+
+    assert (
+        session.get(
+            ConnectedAccount,
+            linked.connected_account_id,
+        )
+        is not None
+    )
+
+    session.rollback()
+
+    assert (
+        session.get(
+            ConnectedAccount,
+            linked.connected_account_id,
+        )
+        is None
+    )
+
+    assert (
+        session.get(
+            User,
+            sign_in_result.user_id,
+        )
+        is not None
+    )
+
+    assert (
+        session.get(
+            LoginIdentity,
+            sign_in_result.connected_account_id,
+        )
+        is not None
+    )
