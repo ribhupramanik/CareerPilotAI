@@ -9,23 +9,27 @@ from app.core.logging import JsonLogFormatter, configure_logging
 @pytest.fixture(autouse=True)
 def isolate_application_logger():
     logger = logging.getLogger("careerpilot")
+
     original_handlers = logger.handlers[:]
     original_level = logger.level
     original_propagate = logger.propagate
     original_disabled = logger.disabled
 
     logger.handlers.clear()
+    logger.propagate = True
     logger.disabled = False
 
-    yield
+    try:
+        yield
+    finally:
+        for handler in logger.handlers:
+            if handler.name == "careerpilot-json":
+                handler.close()
 
-    for handler in logger.handlers:
-        handler.close()
-
-    logger.handlers[:] = original_handlers
-    logger.setLevel(original_level)
-    logger.propagate = original_propagate
-    logger.disabled = original_disabled
+        logger.handlers[:] = original_handlers
+        logger.setLevel(original_level)
+        logger.propagate = original_propagate
+        logger.disabled = original_disabled
 
 
 def test_configure_logging_sets_up_application_logger():
