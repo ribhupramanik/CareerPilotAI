@@ -181,6 +181,23 @@ class OAuthCredentialRepository:
             granted_scopes=tuple(credential.granted_scopes),
         )
 
+    def get_credentials_for_update(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+    ) -> OAuthCredentialData | None:
+        if not self._lock_owned_account(
+            user_id=user_id,
+            account_id=account_id,
+        ):
+            return None
+
+        return self.get_credentials(
+            user_id=user_id,
+            account_id=account_id,
+        )
+
     def delete(
         self,
         *,
