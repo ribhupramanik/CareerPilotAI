@@ -167,3 +167,27 @@ def login_identity_session(login_identity_connection):
         expire_on_commit=False,
     ) as session:
         yield session
+
+
+@pytest.fixture
+def auth_session_connection(login_identity_connection):
+    config = create_alembic_config()
+
+    config.attributes["connection"] = login_identity_connection
+
+    command.upgrade(
+        config,
+        "0007_create_auth_sessions",
+    )
+
+    return login_identity_connection
+
+
+@pytest.fixture
+def auth_session_db(auth_session_connection):
+    with Session(
+        bind=auth_session_connection,
+        join_transaction_mode="create_savepoint",
+        expire_on_commit=False,
+    ) as session:
+        yield session
