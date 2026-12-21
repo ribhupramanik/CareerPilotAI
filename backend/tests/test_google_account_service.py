@@ -1,7 +1,9 @@
 from dataclasses import replace
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.auth.google_account_service import (
     GoogleAccountError,
@@ -287,6 +289,105 @@ def test_service_rolls_back_partial_google_user_registration(
             "before_flush",
             fail_login_identity_creation,
         )
+
+    assert count_records(session, User) == 0
+    assert count_records(session, ConnectedAccount) == 0
+    assert count_records(session, LoginIdentity) == 0
+
+
+def test_service_rejects_account_removed_during_authentication(
+    service,
+    login_identity_session,
+    google_identity,
+    monkeypatch,
+):
+    session = login_identity_session
+
+    result = service.sign_in(google_identity)
+
+    account = session.get(
+        ConnectedAccount,
+        result.connected_account_id,
+    )
+
+    session.delete(account)
+    session.flush()
+
+    monkeypatch.setattr(
+        service,
+        "_find_google_account",
+        lambda identity: account,
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.sign_in(google_identity)
+
+
+def test_service_rejects_failed_google_account_email_update(
+    service,
+    login_identity_session,
+    google_identity,
+    monkeypatch,
+):
+    result = service.sign_in(google_identity)
+
+    updated_identity = replace(
+        google_identity,
+        email="changed-email@example.com",
+    )
+
+    monkeypatch.setattr(
+        service._accounts,
+        "update_email",
+        lambda **kwargs: None,
+    )
+
+    with pytest.raises(GoogleAccountError):
+        service.sign_in(updated_identity)
+
+    account = login_identity_session.get(
+        ConnectedAccount,
+        result.connected_account_id,
+    )
+
+    assert account.email == google_identity.email
+
+
+def test_service_propagates_unexpected_integrity_error(
+    service,
+    login_identity_session,
+    google_identity,
+):
+    session = login_identity_session
+
+    def invalidate_login_identity(
+        session,
+        flush_context,
+        instances,
+    ):
+        for record in session.new:
+            if isinstance(record, LoginIdentity):
+                record.connected_account_id = uuid4()
+
+    event.listen(
+        session,
+        "before_flush",
+        invalidate_login_identity,
+    )
+
+    try:
+        with pytest.raises(IntegrityError) as error:
+            service.sign_in(google_identity)
+    finally:
+        event.remove(
+            session,
+            "before_flush",
+            invalidate_login_identity,
+        )
+
+    assert error.value.orig.diag.constraint_name == (
+        "fk_login_identities_connected_account_id_connected_accounts"
+    )
 
     assert count_records(session, User) == 0
     assert count_records(session, ConnectedAccount) == 0
