@@ -173,9 +173,6 @@ def _parse_refresh_token_response(
             )
 
         if "refresh_token_expires_in" in payload:
-            if refresh_token is None:
-                raise GoogleTokenRefreshError("Refresh token expiry requires a refresh token")
-
             refresh_token_expires_at = _calculate_expiry(
                 payload,
                 "refresh_token_expires_in",

@@ -94,13 +94,18 @@ class GoogleCredentialService:
                     refresh_token=credentials.refresh_token,
                 )
 
+                refresh_token = refreshed.refresh_token
+
+                if refresh_token is None and refreshed.refresh_token_expires_at is not None:
+                    refresh_token = credentials.refresh_token
+
                 credential_id = repository.save(
                     user_id=user_id,
                     account_id=account_id,
                     access_token=refreshed.access_token,
                     expires_at=refreshed.expires_at,
                     granted_scopes=list(refreshed.granted_scopes),
-                    refresh_token=refreshed.refresh_token,
+                    refresh_token=refresh_token,
                     refresh_token_expires_at=(refreshed.refresh_token_expires_at),
                 )
 
