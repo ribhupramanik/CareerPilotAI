@@ -630,3 +630,37 @@ def test_extractor_excludes_attached_multipart_content():
     content = extract_email_content(message)
 
     assert content.body_text == "Application received"
+
+
+@pytest.mark.parametrize(
+    "exception_type",
+    [ValueError, AssertionError],
+)
+def test_extractor_recovers_from_html_parser_failure(
+    monkeypatch,
+    exception_type,
+):
+    def fail_feed(self, html):
+        raise exception_type("Synthetic HTML parser failure")
+
+    monkeypatch.setattr(
+        "app.gmail.content._HTMLTextParser.feed",
+        fail_feed,
+    )
+
+    message = create_message(
+        {
+            "mimeType": "multipart/mixed",
+            "parts": [
+                text_part(
+                    "<p>Application details</p>",
+                    mime_type="text/html",
+                ),
+                text_part("Valid application confirmation"),
+            ],
+        }
+    )
+
+    content = extract_email_content(message)
+
+    assert content.body_text == "Valid application confirmation"
