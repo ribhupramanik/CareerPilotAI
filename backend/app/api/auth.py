@@ -2,10 +2,11 @@ import re
 import secrets
 from collections.abc import Callable
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import httpx
 from fastapi import (
     APIRouter,
     Depends,
@@ -14,21 +15,30 @@ from fastapi import (
     Response,
     status,
 )
-from pydantic import BaseModel, ConfigDict
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, SecretStr
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.auth.google_callback_service import GoogleOAuthCallbackService
+from app.auth.google_certificate_transport import GoogleCertificateRequest
+from app.auth.google_identity import GoogleIdentityVerifier
 from app.auth.google_oauth import (
     AUTHORIZATION_TTL,
     GoogleOAuthError,
     GoogleOAuthPurpose,
     create_google_authorization_request,
 )
+from app.auth.google_token_client import GoogleTokenClient
 from app.core.config import Settings
 from app.core.encryption import (
     TokenEncryptionError,
     create_token_cipher,
 )
-from app.repositories.auth_session import AuthSessionRepository
+from app.repositories.auth_session import (
+    AUTH_SESSION_TTL,
+    AuthSessionRepository,
+)
 from app.repositories.oauth_transaction import (
     OAuthTransactionError,
     OAuthTransactionRepository,
@@ -45,6 +55,8 @@ PRODUCTION_BROWSER_COOKIE_NAME = "__Host-careerpilot_oauth_browser"
 BROWSER_SESSION_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 
 CSRF_HEADER_NAME = "X-CareerPilot-CSRF"
+
+MAX_CALLBACK_PARAMETER_LENGTH = 4096
 
 NO_STORE_HEADERS = {
     "Cache-Control": "no-store",
@@ -332,3 +344,126 @@ def start_google_authorization(
         authorization_url=(authorization.authorization_url),
         expires_at=authorization.expires_at,
     )
+
+
+def callback_redirect(
+    outcome: Literal["success", "cancelled", "failed"],
+) -> RedirectResponse:
+    return RedirectResponse(
+        url=f"/?auth={outcome}",
+        status_code=status.HTTP_303_SEE_OTHER,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@router.get(
+    "/google/callback",
+    response_class=RedirectResponse,
+)
+def google_callback(
+    request: Request,
+) -> RedirectResponse:
+    settings = request.app.state.settings
+
+    if not settings.google_oauth_enabled:
+        return callback_redirect("failed")
+
+    states = request.query_params.getlist("state")
+    codes = request.query_params.getlist("code")
+    errors = request.query_params.getlist("error")
+
+    browser_session_id = read_browser_session_id(request)
+
+    if (
+        browser_session_id is None
+        or len(states) != 1
+        or BROWSER_SESSION_PATTERN.fullmatch(states[0]) is None
+        or len(codes) + len(errors) != 1
+    ):
+        return callback_redirect("failed")
+
+    state = states[0]
+
+    callback_value = (codes or errors)[0]
+
+    if not callback_value.strip() or len(callback_value) > MAX_CALLBACK_PARAMETER_LENGTH:
+        return callback_redirect("failed")
+
+    try:
+        session_factory = get_session_factory(request)
+
+        current_user = resolve_current_user(request)
+
+        initiating_user_id = current_user.id if current_user is not None else None
+
+        cipher = create_token_cipher(settings.token_encryption_key)
+
+        with httpx.Client(
+            timeout=10.0,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            service = GoogleOAuthCallbackService(
+                session_factory=session_factory,
+                token_cipher=cipher,
+                token_client=GoogleTokenClient(
+                    settings,
+                    client,
+                ),
+                identity_verifier=GoogleIdentityVerifier(
+                    settings,
+                    GoogleCertificateRequest(client),
+                ),
+            )
+
+            if errors:
+                service.cancel_callback(
+                    state=state,
+                    browser_session_id=browser_session_id,
+                    initiating_user_id=initiating_user_id,
+                )
+
+                return callback_redirect(
+                    "cancelled" if callback_value == "access_denied" else "failed"
+                )
+
+            result = service.complete_callback(
+                state=state,
+                browser_session_id=browser_session_id,
+                code=SecretStr(callback_value),
+                initiating_user_id=initiating_user_id,
+            )
+
+        response = callback_redirect("success")
+
+        if result.purpose == GoogleOAuthPurpose.SIGN_IN:
+            with session_factory() as session:
+                issued = AuthSessionRepository(session).create(
+                    user_id=result.user_id,
+                )
+
+                session.commit()
+
+            response.set_cookie(
+                key=session_cookie_name(settings),
+                value=issued.token.get_secret_value(),
+                max_age=int(AUTH_SESSION_TTL.total_seconds()),
+                path="/",
+                secure=(settings.environment == "production"),
+                httponly=True,
+                samesite="lax",
+            )
+
+        return response
+
+    except (
+        GoogleOAuthError,
+        TokenEncryptionError,
+        HTTPException,
+        SQLAlchemyError,
+        httpx.HTTPError,
+    ):
+        return callback_redirect("failed")

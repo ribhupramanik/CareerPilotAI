@@ -124,6 +124,19 @@ class GoogleOAuthCallbackService:
         except (GoogleOAuthError, TokenEncryptionError):
             raise GoogleOAuthCallbackError("Google OAuth callback failed") from None
 
+    def cancel_callback(
+        self,
+        *,
+        state: str,
+        browser_session_id: str,
+        initiating_user_id: UUID | None = None,
+    ) -> None:
+        self._consume_transaction(
+            state=state,
+            browser_session_id=browser_session_id,
+            initiating_user_id=initiating_user_id,
+        )
+
     def _consume_transaction(
         self,
         *,
