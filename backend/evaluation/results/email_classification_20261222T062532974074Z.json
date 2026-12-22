@@ -1,0 +1,454 @@
+{
+  "model": "qwen3:4b-instruct-2507-q4_K_M",
+  "dataset": "email_classification_cases.json",
+  "started_at": "2026-12-22T06:25:32.974074+00:00",
+  "total_cases": 50,
+  "correct": 46,
+  "incorrect": 4,
+  "model_errors": 0,
+  "accuracy": 0.92,
+  "macro_f1": 0.9138639138639139,
+  "mean_latency_seconds": 0.269464,
+  "median_latency_seconds": 0.23035,
+  "category_metrics": {
+    "application_acknowledgement": {
+      "support": 5,
+      "correct": 5,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "application_update": {
+      "support": 5,
+      "correct": 4,
+      "precision": 1.0,
+      "recall": 0.8,
+      "f1": 0.888888888888889
+    },
+    "interview_invitation": {
+      "support": 5,
+      "correct": 5,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "interview_update": {
+      "support": 5,
+      "correct": 5,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "assessment": {
+      "support": 5,
+      "correct": 5,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "rejection": {
+      "support": 5,
+      "correct": 5,
+      "precision": 0.8333333333333334,
+      "recall": 1.0,
+      "f1": 0.9090909090909091
+    },
+    "offer": {
+      "support": 5,
+      "correct": 5,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "recruiter_outreach": {
+      "support": 5,
+      "correct": 5,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "other": {
+      "support": 5,
+      "correct": 5,
+      "precision": 0.625,
+      "recall": 1.0,
+      "f1": 0.7692307692307693
+    },
+    "uncertain": {
+      "support": 5,
+      "correct": 2,
+      "precision": 1.0,
+      "recall": 0.4,
+      "f1": 0.5714285714285715
+    }
+  },
+  "confusions": [
+    {
+      "expected": "uncertain",
+      "predicted": "other",
+      "count": 2
+    },
+    {
+      "expected": "application_update",
+      "predicted": "other",
+      "count": 1
+    },
+    {
+      "expected": "uncertain",
+      "predicted": "rejection",
+      "count": 1
+    }
+  ],
+  "results": [
+    {
+      "id": "eval-001",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 1.741
+    },
+    {
+      "id": "eval-002",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 0.2701
+    },
+    {
+      "id": "eval-003",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 0.2687
+    },
+    {
+      "id": "eval-004",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 0.2675
+    },
+    {
+      "id": "eval-005",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 0.2802
+    },
+    {
+      "id": "eval-006",
+      "expected": "application_update",
+      "predicted": "application_update",
+      "correct": true,
+      "latency_seconds": 0.2316
+    },
+    {
+      "id": "eval-007",
+      "expected": "application_update",
+      "predicted": "application_update",
+      "correct": true,
+      "latency_seconds": 0.2306
+    },
+    {
+      "id": "eval-008",
+      "expected": "application_update",
+      "predicted": "application_update",
+      "correct": true,
+      "latency_seconds": 0.2276
+    },
+    {
+      "id": "eval-009",
+      "expected": "application_update",
+      "predicted": "application_update",
+      "correct": true,
+      "latency_seconds": 0.2295
+    },
+    {
+      "id": "eval-010",
+      "expected": "application_update",
+      "predicted": "other",
+      "correct": false,
+      "latency_seconds": 0.2089
+    },
+    {
+      "id": "eval-011",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.2705
+    },
+    {
+      "id": "eval-012",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.2693
+    },
+    {
+      "id": "eval-013",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.2699
+    },
+    {
+      "id": "eval-014",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.2693
+    },
+    {
+      "id": "eval-015",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.2687
+    },
+    {
+      "id": "eval-016",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.246
+    },
+    {
+      "id": "eval-017",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.2462
+    },
+    {
+      "id": "eval-018",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.2541
+    },
+    {
+      "id": "eval-019",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.2489
+    },
+    {
+      "id": "eval-020",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.2514
+    },
+    {
+      "id": "eval-021",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.2065
+    },
+    {
+      "id": "eval-022",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.2075
+    },
+    {
+      "id": "eval-023",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.2061
+    },
+    {
+      "id": "eval-024",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.2069
+    },
+    {
+      "id": "eval-025",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.2066
+    },
+    {
+      "id": "eval-026",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.2305
+    },
+    {
+      "id": "eval-027",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.2259
+    },
+    {
+      "id": "eval-028",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.2283
+    },
+    {
+      "id": "eval-029",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.2307
+    },
+    {
+      "id": "eval-030",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.2302
+    },
+    {
+      "id": "eval-031",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2067
+    },
+    {
+      "id": "eval-032",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2076
+    },
+    {
+      "id": "eval-033",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2103
+    },
+    {
+      "id": "eval-034",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2099
+    },
+    {
+      "id": "eval-035",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2124
+    },
+    {
+      "id": "eval-036",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2963
+    },
+    {
+      "id": "eval-037",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2903
+    },
+    {
+      "id": "eval-038",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2939
+    },
+    {
+      "id": "eval-039",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2905
+    },
+    {
+      "id": "eval-040",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2911
+    },
+    {
+      "id": "eval-041",
+      "expected": "other",
+      "predicted": "other",
+      "correct": true,
+      "latency_seconds": 0.2066
+    },
+    {
+      "id": "eval-042",
+      "expected": "other",
+      "predicted": "other",
+      "correct": true,
+      "latency_seconds": 0.2065
+    },
+    {
+      "id": "eval-043",
+      "expected": "other",
+      "predicted": "other",
+      "correct": true,
+      "latency_seconds": 0.2027
+    },
+    {
+      "id": "eval-044",
+      "expected": "other",
+      "predicted": "other",
+      "correct": true,
+      "latency_seconds": 0.2074
+    },
+    {
+      "id": "eval-045",
+      "expected": "other",
+      "predicted": "other",
+      "correct": true,
+      "latency_seconds": 0.2068
+    },
+    {
+      "id": "eval-046",
+      "expected": "uncertain",
+      "predicted": "other",
+      "correct": false,
+      "latency_seconds": 0.2089
+    },
+    {
+      "id": "eval-047",
+      "expected": "uncertain",
+      "predicted": "uncertain",
+      "correct": true,
+      "latency_seconds": 0.2289
+    },
+    {
+      "id": "eval-048",
+      "expected": "uncertain",
+      "predicted": "other",
+      "correct": false,
+      "latency_seconds": 0.3129
+    },
+    {
+      "id": "eval-049",
+      "expected": "uncertain",
+      "predicted": "rejection",
+      "correct": false,
+      "latency_seconds": 0.2279
+    },
+    {
+      "id": "eval-050",
+      "expected": "uncertain",
+      "predicted": "uncertain",
+      "correct": true,
+      "latency_seconds": 0.2264
+    }
+  ]
+}
