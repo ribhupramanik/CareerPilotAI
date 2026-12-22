@@ -1,0 +1,148 @@
+from dataclasses import dataclass, field
+from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.gmail.content import GmailEmailContent
+from app.gmail.encryption import (
+    GmailContentCipher,
+    GmailContentEncryptionError,
+)
+from app.models.connected_account import ConnectedAccount
+from app.models.gmail_email import GmailEmail
+
+
+@dataclass(frozen=True, slots=True)
+class GmailEmailSaveResult:
+    id: UUID
+    created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GmailEmailData:
+    id: UUID
+    content: GmailEmailContent = field(repr=False)
+
+
+class GmailEmailRepository:
+    def __init__(
+        self,
+        session: Session,
+        cipher: GmailContentCipher,
+    ) -> None:
+        self._session = session
+        self._cipher = cipher
+
+    def _lock_owned_account(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+    ) -> bool:
+        statement = (
+            select(ConnectedAccount.id)
+            .where(
+                ConnectedAccount.id == account_id,
+                ConnectedAccount.user_id == user_id,
+            )
+            .with_for_update()
+        )
+
+        return self._session.scalar(statement) is not None
+
+    def save(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        content: GmailEmailContent,
+    ) -> GmailEmailSaveResult | None:
+        if not self._lock_owned_account(
+            user_id=user_id,
+            account_id=account_id,
+        ):
+            return None
+
+        ciphertext = self._cipher.encrypt(
+            user_id=user_id,
+            account_id=account_id,
+            content=content,
+        )
+
+        statement = (
+            insert(GmailEmail)
+            .values(
+                id=uuid4(),
+                connected_account_id=account_id,
+                gmail_message_id=content.message_id,
+                gmail_thread_id=content.thread_id,
+                received_at=content.received_at,
+                encrypted_content=ciphertext,
+            )
+            .on_conflict_do_nothing(constraint="uq_gmail_emails_account_message")
+            .returning(GmailEmail.id)
+        )
+
+        created_id = self._session.execute(statement).scalar_one_or_none()
+
+        if created_id is not None:
+            return GmailEmailSaveResult(
+                id=created_id,
+                created=True,
+            )
+
+        existing_id = self._session.execute(
+            select(GmailEmail.id).where(
+                GmailEmail.connected_account_id == account_id,
+                GmailEmail.gmail_message_id == content.message_id,
+            )
+        ).scalar_one()
+
+        return GmailEmailSaveResult(
+            id=existing_id,
+            created=False,
+        )
+
+    def get_by_message_id(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        message_id: str,
+    ) -> GmailEmailData | None:
+        statement = (
+            select(GmailEmail)
+            .join(
+                ConnectedAccount,
+                GmailEmail.connected_account_id == ConnectedAccount.id,
+            )
+            .where(
+                ConnectedAccount.user_id == user_id,
+                ConnectedAccount.id == account_id,
+                GmailEmail.gmail_message_id == message_id,
+            )
+        )
+
+        email = self._session.execute(statement).scalar_one_or_none()
+
+        if email is None:
+            return None
+
+        content = self._cipher.decrypt(
+            user_id=user_id,
+            account_id=account_id,
+            message_id=message_id,
+            ciphertext=email.encrypted_content,
+        )
+
+        if content.thread_id != email.gmail_thread_id or content.received_at != email.received_at:
+            raise GmailContentEncryptionError(
+                "Stored Gmail email metadata does not match encrypted content"
+            )
+
+        return GmailEmailData(
+            id=email.id,
+            content=content,
+        )
