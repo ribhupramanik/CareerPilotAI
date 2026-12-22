@@ -4,6 +4,7 @@ from contextlib import ExitStack, asynccontextmanager
 from fastapi import FastAPI, Response, status
 
 from app.api.auth import router as auth_router
+from app.api.gmail import router as gmail_router
 from app.core.config import Settings
 from app.core.logging import configure_logging
 from app.db.health import check_database_connection
@@ -50,6 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.add_middleware(RequestIdMiddleware)
 
     application.include_router(auth_router)
+    application.include_router(gmail_router)
 
     @application.get("/health")
     def health() -> dict[str, str]:
