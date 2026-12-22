@@ -18,6 +18,7 @@ from app.api.auth import (
     CurrentUser,
     get_current_user,
     get_session_factory,
+    require_csrf,
 )
 from app.gmail.classification import EmailCategory
 from app.gmail.encryption import (
@@ -33,6 +34,12 @@ router = APIRouter(
     prefix="/gmail",
     tags=["Gmail"],
 )
+
+
+class GmailClassificationReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reviewed_category: EmailCategory
 
 
 class GmailClassificationResponse(BaseModel):
@@ -147,3 +154,49 @@ def get_email_detail(
             else None
         ),
     )
+
+
+@router.post(
+    "/accounts/{account_id}/emails/{email_id}/review",
+    response_model=GmailClassificationResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def review_email_classification(
+    account_id: UUID,
+    email_id: UUID,
+    body: GmailClassificationReviewRequest,
+    request: Request,
+    response: Response,
+    current_user: Annotated[
+        CurrentUser,
+        Depends(get_gmail_current_user),
+    ],
+) -> GmailClassificationResponse:
+    session_factory = get_session_factory(request)
+
+    try:
+        with session_factory() as session:
+            classification = GmailEmailClassificationRepository(session).review(
+                user_id=current_user.id,
+                account_id=account_id,
+                email_id=email_id,
+                reviewed_category=body.reviewed_category,
+            )
+
+            if classification is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Gmail email classification not found",
+                    headers=NO_STORE_HEADERS,
+                )
+
+            result = GmailClassificationResponse.model_validate(classification)
+
+            session.commit()
+
+    except SQLAlchemyError:
+        raise gmail_email_service_unavailable() from None
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return result

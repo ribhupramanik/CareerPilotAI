@@ -651,3 +651,450 @@ def test_production_detail_requires_production_session_cookie(
         assert valid.status_code == 200
         assert valid.headers["cache-control"] == "no-store"
         assert valid.json()["id"] == str(context.email_id)
+
+
+def review_path(context, **overrides):
+    return f"{detail_path(context, **overrides)}/review"
+
+
+def review_headers(issued):
+    return {
+        **cookie_headers(issued),
+        "Origin": TEST_ORIGIN,
+        "X-CareerPilot-CSRF": "1",
+    }
+
+
+def read_classification(context):
+    with context.session_factory() as session:
+        return GmailEmailClassificationRepository(session).get_by_email_id(
+            user_id=context.user_id,
+            account_id=context.account_id,
+            email_id=context.email_id,
+        )
+
+
+def submit_review(
+    context,
+    *,
+    category=EmailCategory.APPLICATION_ACKNOWLEDGEMENT,
+    headers=None,
+    **overrides,
+):
+    return context.client.post(
+        review_path(context, **overrides),
+        headers=(review_headers(context.issued) if headers is None else headers),
+        json={
+            "reviewed_category": category.value,
+        },
+    )
+
+
+@pytest.mark.parametrize("category", list(EmailCategory))
+def test_review_accepts_supported_category(
+    gmail_detail_context,
+    category,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    response = submit_review(
+        context,
+        category=category,
+    )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+    payload = response.json()
+
+    assert payload["review_status"] == "reviewed"
+    assert payload["reviewed_category"] == category.value
+    assert payload["reviewed_at"] is not None
+
+    assert payload["predicted_category"] == (original.predicted_category.value)
+
+    assert payload["model_name"] == original.model_name
+    assert payload["prompt_version"] == original.prompt_version
+    assert payload["prompt_sha256"] == original.prompt_sha256
+
+    assert datetime.fromisoformat(payload["classified_at"]) == original.classified_at
+
+    persisted = read_classification(context)
+
+    assert persisted is not None
+    assert persisted.reviewed_category is category
+    assert persisted.review_status == "reviewed"
+
+    assert datetime.fromisoformat(payload["reviewed_at"]) == persisted.reviewed_at
+
+    assert context.content.body_text not in response.text
+    assert context.ciphertext not in response.text
+
+
+def test_review_is_idempotent(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    create_classification(context)
+
+    first = submit_review(
+        context,
+        category=EmailCategory.INTERVIEW_INVITATION,
+    )
+
+    second = submit_review(
+        context,
+        category=EmailCategory.INTERVIEW_INVITATION,
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json() == second.json()
+
+
+def test_review_allows_user_to_correct_previous_review(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    first = submit_review(
+        context,
+        category=EmailCategory.INTERVIEW_INVITATION,
+    )
+
+    second = submit_review(
+        context,
+        category=EmailCategory.APPLICATION_UPDATE,
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+
+    payload = second.json()
+
+    assert payload["reviewed_category"] == (EmailCategory.APPLICATION_UPDATE.value)
+
+    assert payload["predicted_category"] == (original.predicted_category.value)
+
+    assert datetime.fromisoformat(payload["reviewed_at"]) > datetime.fromisoformat(
+        first.json()["reviewed_at"]
+    )
+
+    persisted = read_classification(context)
+
+    assert persisted is not None
+
+    assert persisted.reviewed_category is EmailCategory.APPLICATION_UPDATE
+
+    assert persisted.predicted_category is original.predicted_category
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing_cookie",
+        "invalid_cookie",
+        "bearer_token",
+    ],
+)
+def test_review_requires_authenticated_session(
+    gmail_detail_context,
+    scenario,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    authentication_headers = {
+        "missing_cookie": {},
+        "invalid_cookie": {
+            "Cookie": f"{SESSION_COOKIE}=invalid-token",
+        },
+        "bearer_token": {
+            "Authorization": (f"Bearer {context.issued.token.get_secret_value()}"),
+        },
+    }
+
+    response = submit_review(
+        context,
+        headers={
+            "Origin": TEST_ORIGIN,
+            "X-CareerPilot-CSRF": "1",
+            **authentication_headers[scenario],
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+    assert read_classification(context) == original
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {
+            "Origin": TEST_ORIGIN,
+        },
+        {
+            "X-CareerPilot-CSRF": "1",
+        },
+        {
+            "Origin": TEST_ORIGIN,
+            "X-CareerPilot-CSRF": "0",
+        },
+        {
+            "Origin": "https://untrusted.example",
+            "X-CareerPilot-CSRF": "1",
+        },
+        {
+            "Origin": "null",
+            "X-CareerPilot-CSRF": "1",
+        },
+    ],
+)
+def test_review_rejects_invalid_csrf_protection(
+    gmail_detail_context,
+    headers,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    response = submit_review(
+        context,
+        headers={
+            **cookie_headers(context.issued),
+            **headers,
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Invalid CSRF protection",
+    }
+
+    assert read_classification(context) == original
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"reviewed_category": "invalid-category"},
+        {"reviewed_category": 123},
+        {"reviewed_category": None},
+        {
+            "reviewed_category": "rejection",
+            "predicted_category": "rejection",
+        },
+        {
+            "reviewed_category": "offer",
+            "user_id": "another-user",
+        },
+    ],
+)
+def test_review_rejects_invalid_payload(
+    gmail_detail_context,
+    payload,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    response = context.client.post(
+        review_path(context),
+        headers=review_headers(context.issued),
+        json=payload,
+    )
+
+    assert response.status_code == 422
+    assert read_classification(context) == original
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "wrong_user",
+        "wrong_owned_account",
+        "foreign_account",
+        "missing_account",
+        "missing_email",
+    ],
+)
+def test_review_rejects_unauthorized_classification(
+    gmail_detail_context,
+    scenario,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    issued = context.outsider_session if scenario == "wrong_user" else context.issued
+
+    overrides = {
+        "wrong_user": {},
+        "wrong_owned_account": {
+            "account_id": context.secondary_account_id,
+        },
+        "foreign_account": {
+            "account_id": context.outsider_account_id,
+        },
+        "missing_account": {
+            "account_id": uuid4(),
+        },
+        "missing_email": {
+            "email_id": uuid4(),
+        },
+    }
+
+    response = submit_review(
+        context,
+        category=EmailCategory.REJECTION,
+        headers=review_headers(issued),
+        **overrides[scenario],
+    )
+
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Gmail email classification not found",
+    }
+
+    assert read_classification(context) == original
+
+
+def test_review_rejects_unclassified_email(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    response = submit_review(context)
+
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Gmail email classification not found",
+    }
+
+    assert read_classification(context) is None
+
+
+def test_review_does_not_require_email_decryption(
+    gmail_detail_context,
+    monkeypatch,
+):
+    context = gmail_detail_context
+
+    create_classification(context)
+
+    context.application.state.settings = Settings(
+        _env_file=None,
+        environment="test",
+        database_url=None,
+        email_encryption_key=None,
+    )
+
+    decrypt = Mock(
+        side_effect=AssertionError("Classification review must not decrypt email content")
+    )
+
+    monkeypatch.setattr(
+        GmailContentCipher,
+        "decrypt",
+        decrypt,
+    )
+
+    response = submit_review(context)
+
+    assert response.status_code == 200
+    assert response.json()["review_status"] == "reviewed"
+
+    decrypt.assert_not_called()
+
+
+def test_review_handles_unavailable_database(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    context.application.state.session_factory = None
+
+    response = submit_review(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert read_classification(context) == original
+
+
+def test_review_handles_repository_database_failure(
+    gmail_detail_context,
+    monkeypatch,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    monkeypatch.setattr(
+        GmailEmailClassificationRepository,
+        "review",
+        Mock(side_effect=SQLAlchemyError("Private review database failure")),
+    )
+
+    response = submit_review(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert "Private review database failure" not in response.text
+
+    assert read_classification(context) == original
+
+
+def test_review_rolls_back_when_commit_fails(
+    gmail_detail_context,
+    monkeypatch,
+):
+    context = gmail_detail_context
+
+    original = create_classification(context)
+
+    opened_sessions = []
+
+    def failing_session_factory():
+        session = context.session_factory()
+        opened_sessions.append(session)
+
+        if len(opened_sessions) == 2:
+            monkeypatch.setattr(
+                session,
+                "commit",
+                Mock(side_effect=SQLAlchemyError("Private commit failure")),
+            )
+
+        return session
+
+    context.application.state.session_factory = failing_session_factory
+
+    response = submit_review(
+        context,
+        category=EmailCategory.REJECTION,
+    )
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert "Private commit failure" not in response.text
+
+    assert read_classification(context) == original
