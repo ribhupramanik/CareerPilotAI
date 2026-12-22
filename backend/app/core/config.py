@@ -1,3 +1,4 @@
+from base64 import urlsafe_b64decode
 from pathlib import Path
 from typing import Literal, Self
 
@@ -12,7 +13,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.core.encryption import TokenCipher
+from app.core.encryption import TokenCipher, TokenEncryptionError
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
@@ -36,6 +37,7 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     test_database_url: SecretStr | None = None
     token_encryption_key: SecretStr | None = None
+    email_encryption_key: SecretStr | None = None
     google_client_id: str | None = None
     google_client_secret: SecretStr | None = None
     google_redirect_uri: str | None = None
@@ -153,3 +155,31 @@ class Settings(BaseSettings):
     @property
     def google_oauth_enabled(self) -> bool:
         return self.google_client_id is not None
+
+    @field_validator("email_encryption_key")
+    @classmethod
+    def validate_email_encryption_key(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        if value is None or not value.get_secret_value():
+            return None
+
+        try:
+            TokenCipher(value)
+        except TokenEncryptionError:
+            raise ValueError("Invalid email encryption key") from None
+
+        return value
+
+    @model_validator(mode="after")
+    def validate_separate_encryption_keys(self) -> Self:
+        if self.token_encryption_key is not None and self.email_encryption_key is not None:
+            token_key = urlsafe_b64decode(self.token_encryption_key.get_secret_value())
+
+            email_key = urlsafe_b64decode(self.email_encryption_key.get_secret_value())
+
+            if token_key == email_key:
+                raise ValueError("Email encryption key must differ from token encryption key")
+
+        return self
