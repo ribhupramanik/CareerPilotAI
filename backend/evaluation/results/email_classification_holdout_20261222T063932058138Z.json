@@ -1,0 +1,317 @@
+{
+  "model": "qwen3:4b-instruct-2507-q4_K_M",
+  "dataset": "email_classification_holdout.json",
+  "dataset_sha256": "773842708ec1b2598194a19d9ec5a57df3b1c20ee2bb4f55c4e5274f8b490188",
+  "prompt_version": "2",
+  "prompt_sha256": "4713aa18aac4b2360b5c6f71376099e02e896f78bda5e18c614d653c6e0500b2",
+  "started_at": "2026-12-22T06:39:32.058138+00:00",
+  "total_cases": 30,
+  "correct": 26,
+  "incorrect": 4,
+  "model_errors": 0,
+  "accuracy": 0.8666666666666667,
+  "macro_f1": 0.8407142857142857,
+  "mean_latency_seconds": 0.2980233333333333,
+  "median_latency_seconds": 0.2378,
+  "category_metrics": {
+    "application_acknowledgement": {
+      "support": 3,
+      "correct": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "application_update": {
+      "support": 3,
+      "correct": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "interview_invitation": {
+      "support": 3,
+      "correct": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "interview_update": {
+      "support": 3,
+      "correct": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "assessment": {
+      "support": 3,
+      "correct": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571
+    },
+    "rejection": {
+      "support": 3,
+      "correct": 3,
+      "precision": 0.6,
+      "recall": 1.0,
+      "f1": 0.7499999999999999
+    },
+    "offer": {
+      "support": 3,
+      "correct": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "recruiter_outreach": {
+      "support": 3,
+      "correct": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "other": {
+      "support": 3,
+      "correct": 2,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8
+    },
+    "uncertain": {
+      "support": 3,
+      "correct": 0,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0
+    }
+  },
+  "confusions": [
+    {
+      "expected": "uncertain",
+      "predicted": "rejection",
+      "count": 2
+    },
+    {
+      "expected": "other",
+      "predicted": "uncertain",
+      "count": 1
+    },
+    {
+      "expected": "uncertain",
+      "predicted": "assessment",
+      "count": 1
+    }
+  ],
+  "results": [
+    {
+      "id": "holdout-001",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 1.6813
+    },
+    {
+      "id": "holdout-002",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 0.277
+    },
+    {
+      "id": "holdout-003",
+      "expected": "application_acknowledgement",
+      "predicted": "application_acknowledgement",
+      "correct": true,
+      "latency_seconds": 0.3559
+    },
+    {
+      "id": "holdout-004",
+      "expected": "application_update",
+      "predicted": "application_update",
+      "correct": true,
+      "latency_seconds": 0.2329
+    },
+    {
+      "id": "holdout-005",
+      "expected": "application_update",
+      "predicted": "application_update",
+      "correct": true,
+      "latency_seconds": 0.2359
+    },
+    {
+      "id": "holdout-006",
+      "expected": "application_update",
+      "predicted": "application_update",
+      "correct": true,
+      "latency_seconds": 0.2397
+    },
+    {
+      "id": "holdout-007",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.2743
+    },
+    {
+      "id": "holdout-008",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.2781
+    },
+    {
+      "id": "holdout-009",
+      "expected": "interview_invitation",
+      "predicted": "interview_invitation",
+      "correct": true,
+      "latency_seconds": 0.3008
+    },
+    {
+      "id": "holdout-010",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.255
+    },
+    {
+      "id": "holdout-011",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.2601
+    },
+    {
+      "id": "holdout-012",
+      "expected": "interview_update",
+      "predicted": "interview_update",
+      "correct": true,
+      "latency_seconds": 0.2535
+    },
+    {
+      "id": "holdout-013",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.2132
+    },
+    {
+      "id": "holdout-014",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.2141
+    },
+    {
+      "id": "holdout-015",
+      "expected": "assessment",
+      "predicted": "assessment",
+      "correct": true,
+      "latency_seconds": 0.3026
+    },
+    {
+      "id": "holdout-016",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.2334
+    },
+    {
+      "id": "holdout-017",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.2315
+    },
+    {
+      "id": "holdout-018",
+      "expected": "rejection",
+      "predicted": "rejection",
+      "correct": true,
+      "latency_seconds": 0.24
+    },
+    {
+      "id": "holdout-019",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2167
+    },
+    {
+      "id": "holdout-020",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2129
+    },
+    {
+      "id": "holdout-021",
+      "expected": "offer",
+      "predicted": "offer",
+      "correct": true,
+      "latency_seconds": 0.2126
+    },
+    {
+      "id": "holdout-022",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2969
+    },
+    {
+      "id": "holdout-023",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2956
+    },
+    {
+      "id": "holdout-024",
+      "expected": "recruiter_outreach",
+      "predicted": "recruiter_outreach",
+      "correct": true,
+      "latency_seconds": 0.2985
+    },
+    {
+      "id": "holdout-025",
+      "expected": "other",
+      "predicted": "other",
+      "correct": true,
+      "latency_seconds": 0.2121
+    },
+    {
+      "id": "holdout-026",
+      "expected": "other",
+      "predicted": "other",
+      "correct": true,
+      "latency_seconds": 0.2148
+    },
+    {
+      "id": "holdout-027",
+      "expected": "other",
+      "predicted": "uncertain",
+      "correct": false,
+      "latency_seconds": 0.2317
+    },
+    {
+      "id": "holdout-028",
+      "expected": "uncertain",
+      "predicted": "assessment",
+      "correct": false,
+      "latency_seconds": 0.2095
+    },
+    {
+      "id": "holdout-029",
+      "expected": "uncertain",
+      "predicted": "rejection",
+      "correct": false,
+      "latency_seconds": 0.2309
+    },
+    {
+      "id": "holdout-030",
+      "expected": "uncertain",
+      "predicted": "rejection",
+      "correct": false,
+      "latency_seconds": 0.2292
+    }
+  ]
+}

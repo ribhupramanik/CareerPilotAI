@@ -1,3 +1,4 @@
+import argparse
 import json
 from collections import Counter
 from datetime import UTC, datetime
@@ -26,14 +27,17 @@ DATASET_PATH = ROOT / "evaluation" / "email_classification_cases.json"
 RESULTS_DIRECTORY = ROOT / "evaluation" / "results"
 
 
-def load_cases():
-    cases = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
+def load_cases(dataset_path):
+    cases = json.loads(dataset_path.read_text(encoding="utf-8"))
 
-    assert len(cases) == 50
+    assert cases
+    assert len(cases) % len(EmailCategory) == 0
 
     counts = Counter(case["expected"] for case in cases)
 
-    assert counts == {category.value: 5 for category in EmailCategory}
+    expected_count = len(cases) // len(EmailCategory)
+
+    assert counts == {category.value: expected_count for category in EmailCategory}
 
     assert len({case["id"] for case in cases}) == len(cases)
 
@@ -89,7 +93,19 @@ def calculate_category_metrics(results):
 
 
 def main():
-    cases = load_cases()
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=DATASET_PATH,
+    )
+
+    arguments = parser.parse_args()
+
+    dataset_path = arguments.dataset.resolve()
+
+    cases = load_cases(dataset_path)
 
     classifier = EmailClassifier(model=OllamaEmailClassificationModel())
 
@@ -175,8 +191,8 @@ def main():
 
     report = {
         "model": OLLAMA_CLASSIFICATION_MODEL,
-        "dataset": DATASET_PATH.name,
-        "dataset_sha256": sha256(DATASET_PATH.read_bytes()).hexdigest(),
+        "dataset": dataset_path.name,
+        "dataset_sha256": sha256(dataset_path.read_bytes()).hexdigest(),
         "prompt_version": CLASSIFICATION_PROMPT_VERSION,
         "prompt_sha256": sha256(CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")).hexdigest(),
         "started_at": started_at.isoformat(),
@@ -227,7 +243,7 @@ def main():
         exist_ok=True,
     )
 
-    filename = f"email_classification_{started_at.strftime('%Y%m%dT%H%M%S%fZ')}.json"
+    filename = f"{dataset_path.stem}_{started_at.strftime('%Y%m%dT%H%M%S%fZ')}.json"
 
     report_path = RESULTS_DIRECTORY / filename
 
