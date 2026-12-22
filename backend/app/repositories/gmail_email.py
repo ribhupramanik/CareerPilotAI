@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.gmail.content import GmailEmailContent
 from app.gmail.encryption import (
@@ -105,12 +106,12 @@ class GmailEmailRepository:
             created=False,
         )
 
-    def get_by_message_id(
+    def _get_owned_email(
         self,
         *,
         user_id: UUID,
         account_id: UUID,
-        message_id: str,
+        email_filter: ColumnElement[bool],
     ) -> GmailEmailData | None:
         statement = (
             select(GmailEmail)
@@ -121,7 +122,7 @@ class GmailEmailRepository:
             .where(
                 ConnectedAccount.user_id == user_id,
                 ConnectedAccount.id == account_id,
-                GmailEmail.gmail_message_id == message_id,
+                email_filter,
             )
         )
 
@@ -133,7 +134,7 @@ class GmailEmailRepository:
         content = self._cipher.decrypt(
             user_id=user_id,
             account_id=account_id,
-            message_id=message_id,
+            message_id=email.gmail_message_id,
             ciphertext=email.encrypted_content,
         )
 
@@ -145,4 +146,30 @@ class GmailEmailRepository:
         return GmailEmailData(
             id=email.id,
             content=content,
+        )
+
+    def get_by_message_id(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        message_id: str,
+    ) -> GmailEmailData | None:
+        return self._get_owned_email(
+            user_id=user_id,
+            account_id=account_id,
+            email_filter=GmailEmail.gmail_message_id == message_id,
+        )
+
+    def get_by_id(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        email_id: UUID,
+    ) -> GmailEmailData | None:
+        return self._get_owned_email(
+            user_id=user_id,
+            account_id=account_id,
+            email_filter=GmailEmail.id == email_id,
         )
