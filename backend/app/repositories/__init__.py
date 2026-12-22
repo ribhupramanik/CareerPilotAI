@@ -1,6 +1,9 @@
 from app.repositories.auth_session import AuthSessionRepository
 from app.repositories.connected_account import ConnectedAccountRepository
 from app.repositories.gmail_email import GmailEmailRepository
+from app.repositories.gmail_email_classification import (
+    GmailEmailClassificationRepository,
+)
 from app.repositories.oauth_credential import (
     OAuthCredentialData,
     OAuthCredentialRepository,
@@ -22,4 +25,5 @@ __all__ = [
     "ConsumedOAuthTransaction",
     "AuthSessionRepository",
     "GmailEmailRepository",
+    "GmailEmailClassificationRepository",
 ]
