@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
@@ -31,9 +31,59 @@ class GmailEmailClassificationData:
     reviewed_at: datetime | None
 
 
+def _to_classification_data(
+    classification: GmailEmailClassification,
+) -> GmailEmailClassificationData:
+    return GmailEmailClassificationData(
+        gmail_email_id=classification.gmail_email_id,
+        predicted_category=EmailCategory(classification.predicted_category),
+        model_name=classification.model_name,
+        prompt_version=classification.prompt_version,
+        prompt_sha256=classification.prompt_sha256,
+        review_status=classification.review_status,
+        classified_at=classification.classified_at,
+        reviewed_category=(
+            EmailCategory(classification.reviewed_category)
+            if classification.reviewed_category is not None
+            else None
+        ),
+        reviewed_at=classification.reviewed_at,
+    )
+
+
 class GmailEmailClassificationRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def _lock_owned_email(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        email_id: UUID,
+    ) -> bool:
+        owned_account_id = self._session.execute(
+            select(ConnectedAccount.id)
+            .where(
+                ConnectedAccount.id == account_id,
+                ConnectedAccount.user_id == user_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        if owned_account_id is None:
+            return False
+
+        owned_email_id = self._session.execute(
+            select(GmailEmail.id)
+            .where(
+                GmailEmail.id == email_id,
+                GmailEmail.connected_account_id == account_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        return owned_email_id is not None
 
     def save_prediction(
         self,
@@ -46,28 +96,11 @@ class GmailEmailClassificationRepository:
         prompt_version: str,
         prompt_sha256: str,
     ) -> GmailEmailClassificationSaveResult | None:
-        owned_account_id = self._session.execute(
-            select(ConnectedAccount.id)
-            .where(
-                ConnectedAccount.id == account_id,
-                ConnectedAccount.user_id == user_id,
-            )
-            .with_for_update()
-        ).scalar_one_or_none()
-
-        if owned_account_id is None:
-            return None
-
-        owned_email_id = self._session.execute(
-            select(GmailEmail.id)
-            .where(
-                GmailEmail.id == email_id,
-                GmailEmail.connected_account_id == account_id,
-            )
-            .with_for_update()
-        ).scalar_one_or_none()
-
-        if owned_email_id is None:
+        if not self._lock_owned_email(
+            user_id=user_id,
+            account_id=account_id,
+            email_id=email_id,
+        ):
             return None
 
         statement = (
@@ -125,18 +158,42 @@ class GmailEmailClassificationRepository:
         if classification is None:
             return None
 
-        return GmailEmailClassificationData(
-            gmail_email_id=classification.gmail_email_id,
-            predicted_category=EmailCategory(classification.predicted_category),
-            model_name=classification.model_name,
-            prompt_version=classification.prompt_version,
-            prompt_sha256=classification.prompt_sha256,
-            review_status=classification.review_status,
-            classified_at=classification.classified_at,
-            reviewed_category=(
-                EmailCategory(classification.reviewed_category)
-                if classification.reviewed_category is not None
-                else None
-            ),
-            reviewed_at=classification.reviewed_at,
+        return _to_classification_data(classification)
+
+    def review(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        email_id: UUID,
+        reviewed_category: EmailCategory,
+    ) -> GmailEmailClassificationData | None:
+        if not self._lock_owned_email(
+            user_id=user_id,
+            account_id=account_id,
+            email_id=email_id,
+        ):
+            return None
+
+        statement = (
+            select(GmailEmailClassification)
+            .where(
+                GmailEmailClassification.gmail_email_id == email_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
+
+        classification = self._session.execute(statement).scalar_one_or_none()
+
+        if classification is None:
+            return None
+
+        if classification.reviewed_category != reviewed_category.value:
+            classification.review_status = "reviewed"
+            classification.reviewed_category = reviewed_category.value
+            classification.reviewed_at = datetime.now(UTC)
+
+            self._session.flush()
+
+        return _to_classification_data(classification)

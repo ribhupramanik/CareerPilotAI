@@ -414,3 +414,266 @@ def test_repository_does_not_commit_transactions(
     assert result is not None
     assert result.created is True
     assert get_classification(context) is not None
+
+
+def review_classification(
+    context,
+    *,
+    category=EmailCategory.APPLICATION_ACKNOWLEDGEMENT,
+    **overrides,
+):
+    arguments = {
+        "user_id": context.owner.id,
+        "account_id": context.account.id,
+        "email_id": context.email.id,
+        "reviewed_category": category,
+    }
+
+    arguments.update(overrides)
+
+    return context.repository.review(**arguments)
+
+
+@pytest.mark.parametrize("category", list(EmailCategory))
+def test_repository_reviews_classification(
+    classification_context,
+    category,
+):
+    context = classification_context
+
+    save_prediction(
+        context,
+        category=EmailCategory.APPLICATION_ACKNOWLEDGEMENT,
+    )
+
+    original = get_classification(context)
+    started_at = datetime.now(UTC)
+
+    reviewed = review_classification(
+        context,
+        category=category,
+    )
+
+    completed_at = datetime.now(UTC)
+
+    assert reviewed is not None
+    assert reviewed.gmail_email_id == context.email.id
+    assert reviewed.review_status == "reviewed"
+    assert reviewed.reviewed_category is category
+    assert reviewed.reviewed_at is not None
+    assert reviewed.reviewed_at.utcoffset() is not None
+    assert started_at <= reviewed.reviewed_at <= completed_at
+
+    assert reviewed.predicted_category is original.predicted_category
+
+    assert reviewed.model_name == original.model_name
+    assert reviewed.prompt_version == original.prompt_version
+    assert reviewed.prompt_sha256 == original.prompt_sha256
+    assert reviewed.classified_at == original.classified_at
+
+    persisted = get_classification(context)
+
+    assert persisted == reviewed
+
+
+def test_repository_identical_review_is_idempotent(
+    classification_context,
+):
+    context = classification_context
+
+    save_prediction(context)
+
+    first = review_classification(
+        context,
+        category=EmailCategory.INTERVIEW_INVITATION,
+    )
+
+    second = review_classification(
+        context,
+        category=EmailCategory.INTERVIEW_INVITATION,
+    )
+
+    assert first is not None
+    assert second is not None
+    assert first.reviewed_at is not None
+    assert second == first
+
+
+def test_repository_allows_user_to_correct_existing_review(
+    classification_context,
+):
+    context = classification_context
+
+    save_prediction(
+        context,
+        category=EmailCategory.APPLICATION_ACKNOWLEDGEMENT,
+    )
+
+    old_timestamp = datetime(2026, 1, 1, 10, 30, tzinfo=UTC)
+
+    stored = context.session.get(
+        GmailEmailClassification,
+        context.email.id,
+    )
+
+    stored.classified_at = old_timestamp
+    stored.review_status = "reviewed"
+    stored.reviewed_category = EmailCategory.INTERVIEW_INVITATION.value
+    stored.reviewed_at = old_timestamp
+
+    context.session.flush()
+
+    original = get_classification(context)
+    started_at = datetime.now(UTC)
+
+    corrected = review_classification(
+        context,
+        category=EmailCategory.APPLICATION_UPDATE,
+    )
+
+    completed_at = datetime.now(UTC)
+
+    assert corrected is not None
+    assert corrected.review_status == "reviewed"
+
+    assert corrected.reviewed_category is EmailCategory.APPLICATION_UPDATE
+
+    assert corrected.reviewed_at is not None
+    assert corrected.reviewed_at > old_timestamp
+    assert started_at <= corrected.reviewed_at <= completed_at
+
+    assert corrected.predicted_category is original.predicted_category
+
+    assert corrected.model_name == original.model_name
+    assert corrected.prompt_version == original.prompt_version
+    assert corrected.prompt_sha256 == original.prompt_sha256
+    assert corrected.classified_at == original.classified_at
+
+    assert get_classification(context) == corrected
+
+
+def test_repository_cannot_review_unclassified_email(
+    classification_context,
+):
+    context = classification_context
+
+    result = review_classification(context)
+
+    assert result is None
+    assert get_classification(context) is None
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "wrong_user",
+        "wrong_owned_account",
+        "foreign_account",
+        "missing_account",
+        "missing_email",
+    ],
+)
+def test_repository_rejects_unauthorized_review(
+    classification_context,
+    scenario,
+):
+    context = classification_context
+
+    save_prediction(context)
+
+    original = get_classification(context)
+
+    overrides = {
+        "wrong_user": {
+            "user_id": context.outsider.id,
+        },
+        "wrong_owned_account": {
+            "account_id": context.second_account.id,
+        },
+        "foreign_account": {
+            "user_id": context.outsider.id,
+            "account_id": context.outsider_account.id,
+        },
+        "missing_account": {
+            "account_id": uuid4(),
+        },
+        "missing_email": {
+            "email_id": uuid4(),
+        },
+    }
+
+    result = review_classification(
+        context,
+        category=EmailCategory.REJECTION,
+        **overrides[scenario],
+    )
+
+    assert result is None
+    assert get_classification(context) == original
+
+
+def test_repository_review_does_not_modify_other_classifications(
+    classification_context,
+):
+    context = classification_context
+
+    save_prediction(
+        context,
+        category=EmailCategory.APPLICATION_ACKNOWLEDGEMENT,
+    )
+
+    save_prediction(
+        context,
+        email_id=context.another_email.id,
+        category=EmailCategory.INTERVIEW_INVITATION,
+    )
+
+    original_other = get_classification(
+        context,
+        email_id=context.another_email.id,
+    )
+
+    reviewed = review_classification(
+        context,
+        category=EmailCategory.APPLICATION_UPDATE,
+    )
+
+    assert reviewed is not None
+    assert reviewed.review_status == "reviewed"
+
+    current_other = get_classification(
+        context,
+        email_id=context.another_email.id,
+    )
+
+    assert current_other == original_other
+    assert current_other.review_status == "pending"
+    assert current_other.reviewed_category is None
+    assert current_other.reviewed_at is None
+
+
+def test_repository_review_does_not_commit_transactions(
+    classification_context,
+    monkeypatch,
+):
+    context = classification_context
+
+    save_prediction(context)
+
+    def unexpected_commit():
+        pytest.fail("Repository must not commit transactions")
+
+    monkeypatch.setattr(
+        context.session,
+        "commit",
+        unexpected_commit,
+    )
+
+    result = review_classification(
+        context,
+        category=EmailCategory.INTERVIEW_INVITATION,
+    )
+
+    assert result is not None
+    assert result.review_status == "reviewed"
+    assert get_classification(context) == result
