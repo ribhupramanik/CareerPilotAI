@@ -8,14 +8,21 @@ from sqlalchemy.orm import Session
 from app.gmail.classification import (
     CLASSIFICATION_PROMPT_VERSION,
     CLASSIFICATION_SYSTEM_PROMPT,
+    EmailClassificationError,
     EmailClassifier,
 )
-from app.gmail.encryption import GmailContentCipher
+from app.gmail.encryption import (
+    GmailContentCipher,
+    GmailContentEncryptionError,
+)
 from app.repositories.gmail_email import GmailEmailRepository
 from app.repositories.gmail_email_classification import (
     GmailEmailClassificationData,
     GmailEmailClassificationRepository,
 )
+
+DEFAULT_CLASSIFICATION_BATCH_SIZE = 10
+MAX_CLASSIFICATION_BATCH_SIZE = 25
 
 
 class GmailClassificationServiceError(RuntimeError):
@@ -26,10 +33,23 @@ class GmailClassificationEmailNotFoundError(GmailClassificationServiceError):
     pass
 
 
+class GmailClassificationAccountNotFoundError(GmailClassificationServiceError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class GmailClassificationResult:
     classification: GmailEmailClassificationData
     created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GmailClassificationBatchResult:
+    selected_count: int
+    created_count: int
+    existing_count: int
+    failed_count: int
+    unavailable_count: int
 
 
 class GmailClassificationService:
@@ -117,3 +137,70 @@ class GmailClassificationService:
                 classification=classification,
                 created=saved.created,
             )
+
+    def classify_batch(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        limit: int = DEFAULT_CLASSIFICATION_BATCH_SIZE,
+    ) -> GmailClassificationBatchResult:
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= MAX_CLASSIFICATION_BATCH_SIZE
+        ):
+            raise ValueError(
+                "Classification batch limit must be an integer "
+                f"between 1 and {MAX_CLASSIFICATION_BATCH_SIZE}"
+            )
+
+        with self._session_factory() as session:
+            repository = GmailEmailClassificationRepository(session)
+
+            message_ids = repository.list_unclassified_message_ids(
+                user_id=user_id,
+                account_id=account_id,
+                limit=limit,
+            )
+
+            if message_ids is None:
+                raise GmailClassificationAccountNotFoundError(
+                    "Connected Gmail account is unavailable"
+                )
+
+        created_count = 0
+        existing_count = 0
+        failed_count = 0
+        unavailable_count = 0
+
+        for message_id in message_ids:
+            try:
+                result = self.classify_email(
+                    user_id=user_id,
+                    account_id=account_id,
+                    message_id=message_id,
+                )
+
+            except GmailClassificationEmailNotFoundError:
+                unavailable_count += 1
+
+            except (
+                EmailClassificationError,
+                GmailContentEncryptionError,
+            ):
+                failed_count += 1
+
+            else:
+                if result.created:
+                    created_count += 1
+                else:
+                    existing_count += 1
+
+        return GmailClassificationBatchResult(
+            selected_count=len(message_ids),
+            created_count=created_count,
+            existing_count=existing_count,
+            failed_count=failed_count,
+            unavailable_count=unavailable_count,
+        )

@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -508,3 +509,491 @@ def test_service_rolls_back_when_saved_classification_is_unavailable(
     context.classifier.classify.assert_called_once_with(context.content)
 
     assert get_classification(context) is None
+
+
+def store_batch_email(
+    context,
+    *,
+    message_id,
+    received_at=None,
+    user_id=None,
+    account_id=None,
+):
+    content = replace(
+        context.content,
+        message_id=message_id,
+        thread_id=f"thread-{message_id}",
+        received_at=(received_at if received_at is not None else context.content.received_at),
+    )
+
+    with context.session_factory() as session:
+        result = GmailEmailRepository(
+            session,
+            context.cipher,
+        ).save(
+            user_id=(user_id if user_id is not None else context.user_id),
+            account_id=(account_id if account_id is not None else context.account_id),
+            content=content,
+        )
+
+        assert result is not None
+        assert result.created is True
+
+        session.commit()
+
+        return result.id
+
+
+def classify_batch(context, *, service=None, **overrides):
+    if service is None:
+        service = create_service(context)
+
+    arguments = {
+        "user_id": context.user_id,
+        "account_id": context.account_id,
+    }
+
+    arguments.update(overrides)
+
+    return service.classify_batch(**arguments)
+
+
+def get_batch_email_classification(context, email_id):
+    with context.session_factory() as session:
+        return GmailEmailClassificationRepository(session).get_by_email_id(
+            user_id=context.user_id,
+            account_id=context.account_id,
+            email_id=email_id,
+        )
+
+
+def test_batch_classifies_only_owned_unclassified_emails(
+    classification_service_context,
+):
+    context = classification_service_context
+
+    original = classify_email(context)
+
+    context.classifier.reset_mock()
+
+    first_id = store_batch_email(
+        context,
+        message_id="batch-owned-first",
+    )
+
+    second_id = store_batch_email(
+        context,
+        message_id="batch-owned-second",
+    )
+
+    store_batch_email(
+        context,
+        message_id="batch-secondary-account",
+        account_id=context.second_account_id,
+    )
+
+    store_batch_email(
+        context,
+        message_id="batch-outsider",
+        user_id=context.outsider_id,
+        account_id=context.outsider_account_id,
+    )
+
+    result = classify_batch(
+        context,
+        limit=25,
+    )
+
+    assert result.selected_count == 2
+    assert result.created_count == 2
+    assert result.existing_count == 0
+    assert result.failed_count == 0
+    assert result.unavailable_count == 0
+
+    assert context.classifier.classify.call_count == 2
+
+    assert (
+        get_batch_email_classification(
+            context,
+            first_id,
+        )
+        is not None
+    )
+
+    assert (
+        get_batch_email_classification(
+            context,
+            second_id,
+        )
+        is not None
+    )
+
+    assert get_classification(context) == original.classification
+
+
+def test_batch_respects_limit_and_processes_newest_email_first(
+    classification_service_context,
+):
+    context = classification_service_context
+
+    latest_id = store_batch_email(
+        context,
+        message_id="batch-latest",
+        received_at=(context.content.received_at + timedelta(hours=2)),
+    )
+
+    middle_id = store_batch_email(
+        context,
+        message_id="batch-middle",
+        received_at=(context.content.received_at + timedelta(hours=1)),
+    )
+
+    first = classify_batch(
+        context,
+        limit=1,
+    )
+
+    assert first.selected_count == 1
+    assert first.created_count == 1
+
+    assert (
+        get_batch_email_classification(
+            context,
+            latest_id,
+        )
+        is not None
+    )
+
+    assert (
+        get_batch_email_classification(
+            context,
+            middle_id,
+        )
+        is None
+    )
+
+    assert get_classification(context) is None
+
+    second = classify_batch(
+        context,
+        limit=1,
+    )
+
+    assert second.created_count == 1
+
+    assert (
+        get_batch_email_classification(
+            context,
+            middle_id,
+        )
+        is not None
+    )
+
+    third = classify_batch(
+        context,
+        limit=1,
+    )
+
+    assert third.created_count == 1
+    assert get_classification(context) is not None
+
+    fourth = classify_batch(
+        context,
+        limit=1,
+    )
+
+    assert fourth.selected_count == 0
+    assert fourth.created_count == 0
+
+    assert context.classifier.classify.call_count == 3
+
+
+def test_batch_uses_default_limit_of_ten(
+    classification_service_context,
+):
+    context = classification_service_context
+
+    for index in range(11):
+        store_batch_email(
+            context,
+            message_id=f"default-batch-{index:02d}",
+        )
+
+    first = classify_batch(context)
+
+    assert first.selected_count == 10
+    assert first.created_count == 10
+
+    second = classify_batch(context)
+
+    assert second.selected_count == 2
+    assert second.created_count == 2
+
+    assert context.classifier.classify.call_count == 12
+
+
+def test_batch_returns_empty_result_for_owned_empty_account(
+    classification_service_context,
+):
+    context = classification_service_context
+
+    result = classify_batch(
+        context,
+        account_id=context.second_account_id,
+    )
+
+    assert result.selected_count == 0
+    assert result.created_count == 0
+    assert result.existing_count == 0
+    assert result.failed_count == 0
+    assert result.unavailable_count == 0
+
+    context.classifier.classify.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "wrong_user",
+        "foreign_account",
+        "missing_account",
+    ],
+)
+def test_batch_rejects_unavailable_account(
+    classification_service_context,
+    scenario,
+):
+    context = classification_service_context
+
+    overrides = {
+        "wrong_user": {
+            "user_id": context.outsider_id,
+        },
+        "foreign_account": {
+            "account_id": context.outsider_account_id,
+        },
+        "missing_account": {
+            "account_id": uuid4(),
+        },
+    }
+
+    with pytest.raises(
+        GmailClassificationServiceError,
+        match="Connected Gmail account is unavailable",
+    ):
+        classify_batch(
+            context,
+            **overrides[scenario],
+        )
+
+    context.classifier.classify.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "invalid_limit",
+    [
+        0,
+        26,
+        True,
+        1.5,
+        "2",
+        None,
+    ],
+)
+def test_batch_rejects_invalid_limit(
+    classification_service_context,
+    invalid_limit,
+):
+    context = classification_service_context
+
+    with pytest.raises(
+        ValueError,
+        match="Classification batch limit",
+    ):
+        classify_batch(
+            context,
+            limit=invalid_limit,
+        )
+
+    context.classifier.classify.assert_not_called()
+
+
+def test_batch_continues_after_individual_email_failures(
+    classification_service_context,
+):
+    context = classification_service_context
+
+    model_failure_id = store_batch_email(
+        context,
+        message_id="batch-model-failure",
+    )
+
+    corrupted_id = store_batch_email(
+        context,
+        message_id="batch-corrupted",
+    )
+
+    deleted_id = store_batch_email(
+        context,
+        message_id="batch-deleted",
+    )
+
+    with context.session_factory() as session:
+        corrupted_email = session.get(
+            GmailEmail,
+            corrupted_id,
+        )
+
+        assert corrupted_email is not None
+
+        corrupted_email.encrypted_content = "invalid-ciphertext"
+
+        session.commit()
+
+    def classify_content(content):
+        if content.message_id == "batch-model-failure":
+            raise EmailClassificationError("Classification failed")
+
+        if content.message_id == "batch-deleted":
+            with context.session_factory() as session:
+                deleted_email = session.get(
+                    GmailEmail,
+                    deleted_id,
+                )
+
+                assert deleted_email is not None
+
+                session.delete(deleted_email)
+                session.commit()
+
+        return EmailClassification(
+            category=EmailCategory.APPLICATION_ACKNOWLEDGEMENT,
+        )
+
+    context.classifier.classify.side_effect = classify_content
+
+    result = classify_batch(context)
+
+    assert result.selected_count == 4
+    assert result.created_count == 1
+    assert result.existing_count == 0
+    assert result.failed_count == 2
+    assert result.unavailable_count == 1
+
+    assert get_classification(context) is not None
+
+    assert (
+        get_batch_email_classification(
+            context,
+            model_failure_id,
+        )
+        is None
+    )
+
+    assert (
+        get_batch_email_classification(
+            context,
+            corrupted_id,
+        )
+        is None
+    )
+
+    assert (
+        get_batch_email_classification(
+            context,
+            deleted_id,
+        )
+        is None
+    )
+
+    assert context.classifier.classify.call_count == 3
+
+
+def test_batch_counts_prediction_created_during_inference(
+    classification_service_context,
+):
+    context = classification_service_context
+
+    def classify_with_existing_prediction(content):
+        with context.session_factory() as session:
+            saved = GmailEmailClassificationRepository(session).save_prediction(
+                user_id=context.user_id,
+                account_id=context.account_id,
+                email_id=context.email_id,
+                predicted_category=EmailCategory.INTERVIEW_INVITATION,
+                model_name="concurrent-model",
+                prompt_version="2",
+                prompt_sha256="b" * 64,
+            )
+
+            assert saved is not None
+            assert saved.created is True
+
+            session.commit()
+
+        return EmailClassification(
+            category=EmailCategory.REJECTION,
+        )
+
+    context.classifier.classify.side_effect = classify_with_existing_prediction
+
+    result = classify_batch(context)
+
+    assert result.selected_count == 1
+    assert result.created_count == 0
+    assert result.existing_count == 1
+    assert result.failed_count == 0
+    assert result.unavailable_count == 0
+
+    stored = get_classification(context)
+
+    assert stored is not None
+
+    assert stored.predicted_category is EmailCategory.INTERVIEW_INVITATION
+
+
+def test_batch_preserves_committed_predictions_on_database_failure(
+    classification_service_context,
+    monkeypatch,
+):
+    context = classification_service_context
+
+    second_id = store_batch_email(
+        context,
+        message_id="batch-older-email",
+        received_at=(context.content.received_at - timedelta(hours=1)),
+    )
+
+    service = create_service(context)
+
+    original_classify_email = service.classify_email
+
+    def classify_with_database_failure(**arguments):
+        if arguments["message_id"] == "batch-older-email":
+            raise SQLAlchemyError("Database unavailable")
+
+        return original_classify_email(**arguments)
+
+    monkeypatch.setattr(
+        service,
+        "classify_email",
+        classify_with_database_failure,
+    )
+
+    with pytest.raises(SQLAlchemyError):
+        classify_batch(
+            context,
+            service=service,
+        )
+
+    assert get_classification(context) is not None
+
+    assert (
+        get_batch_email_classification(
+            context,
+            second_id,
+        )
+        is None
+    )
+
+    assert context.classifier.classify.call_count == 1

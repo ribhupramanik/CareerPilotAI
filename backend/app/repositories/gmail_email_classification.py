@@ -197,3 +197,44 @@ class GmailEmailClassificationRepository:
             self._session.flush()
 
         return _to_classification_data(classification)
+
+    def list_unclassified_message_ids(
+        self,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        limit: int,
+    ) -> tuple[str, ...] | None:
+        owned_account_id = self._session.execute(
+            select(ConnectedAccount.id).where(
+                ConnectedAccount.id == account_id,
+                ConnectedAccount.user_id == user_id,
+            )
+        ).scalar_one_or_none()
+
+        if owned_account_id is None:
+            return None
+
+        statement = (
+            select(GmailEmail.gmail_message_id)
+            .join(
+                ConnectedAccount,
+                ConnectedAccount.id == GmailEmail.connected_account_id,
+            )
+            .outerjoin(
+                GmailEmailClassification,
+                GmailEmailClassification.gmail_email_id == GmailEmail.id,
+            )
+            .where(
+                GmailEmail.connected_account_id == account_id,
+                ConnectedAccount.user_id == user_id,
+                GmailEmailClassification.gmail_email_id.is_(None),
+            )
+            .order_by(
+                GmailEmail.received_at.desc(),
+                GmailEmail.gmail_message_id.asc(),
+            )
+            .limit(limit)
+        )
+
+        return tuple(self._session.execute(statement).scalars().all())
