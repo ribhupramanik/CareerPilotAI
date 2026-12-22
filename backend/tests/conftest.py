@@ -191,3 +191,32 @@ def auth_session_db(auth_session_connection):
         expire_on_commit=False,
     ) as session:
         yield session
+
+
+@pytest.fixture
+def gmail_email_connection(auth_session_connection):
+    connection = auth_session_connection
+
+    config = create_alembic_config()
+    config.attributes["connection"] = connection
+
+    assert not inspect(connection).has_table("gmail_emails")
+
+    command.upgrade(
+        config,
+        "0008_create_gmail_emails",
+    )
+
+    assert inspect(connection).has_table("gmail_emails")
+
+    return connection
+
+
+@pytest.fixture
+def gmail_email_session(gmail_email_connection):
+    with Session(
+        bind=gmail_email_connection,
+        join_transaction_mode="create_savepoint",
+        expire_on_commit=False,
+    ) as session:
+        yield session
