@@ -1,5 +1,6 @@
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, Literal, Protocol, Self
 
 from pydantic import (
@@ -199,6 +200,34 @@ class ApplicationExtraction(BaseModel):
     application_reference: ExtractedApplicationField | None
 
 
+ApplicationFieldName = Literal[
+    "company_name",
+    "job_title",
+    "application_reference",
+]
+
+ApplicationIssueReason = Literal[
+    "unverified_evidence",
+    "invalid_reference_boundary",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationExtractionIssue:
+    field_name: ApplicationFieldName
+    reason: ApplicationIssueReason
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationExtractionProposal:
+    extraction: ApplicationExtraction
+    issues: tuple[ApplicationExtractionIssue, ...]
+
+    @property
+    def requires_manual_review(self) -> Literal[True]:
+        return True
+
+
 class ApplicationExtractionError(RuntimeError):
     pass
 
@@ -229,6 +258,26 @@ class ApplicationExtractor:
         self,
         content: GmailEmailContent,
     ) -> ApplicationExtraction:
+        proposal = self.extract_for_review(content)
+
+        if proposal.issues:
+            issue = proposal.issues[0]
+
+            if issue.reason == "invalid_reference_boundary":
+                raise ApplicationExtractionError(
+                    "Application reference boundary could not be verified"
+                )
+
+            raise ApplicationExtractionError(
+                "Application extraction evidence could not be verified"
+            )
+
+        return proposal.extraction
+
+    def extract_for_review(
+        self,
+        content: GmailEmailContent,
+    ) -> ApplicationExtractionProposal:
         subject = (
             content.subject[:MAX_EXTRACTION_SUBJECT_LENGTH] if content.subject is not None else None
         )
@@ -281,34 +330,61 @@ class ApplicationExtractor:
         except ValidationError:
             raise ApplicationExtractionError("Invalid application extraction response") from None
 
-        for field_name, extracted_field in (
-            ("company_name", result.company_name),
-            ("job_title", result.job_title),
-            (
-                "application_reference",
-                result.application_reference,
-            ),
-        ):
+        verified_fields: dict[
+            ApplicationFieldName,
+            ExtractedApplicationField | None,
+        ] = {
+            "company_name": None,
+            "job_title": None,
+            "application_reference": None,
+        }
+
+        issues: list[ApplicationExtractionIssue] = []
+
+        for field_name in verified_fields:
+            extracted_field = getattr(result, field_name)
+
             if extracted_field is None:
                 continue
 
             source_text = sources[extracted_field.source]
 
             if source_text is None or extracted_field.quote not in source_text:
-                raise ApplicationExtractionError(
-                    "Application extraction evidence could not be verified"
+                issues.append(
+                    ApplicationExtractionIssue(
+                        field_name=field_name,
+                        reason="unverified_evidence",
+                    )
                 )
+
+                continue
 
             if field_name == "application_reference" and not _has_complete_reference(
                 extracted_field=extracted_field,
                 source_text=source_text,
                 source_truncated=truncated_sources[extracted_field.source],
             ):
-                raise ApplicationExtractionError(
-                    "Application reference boundary could not be verified"
+                issues.append(
+                    ApplicationExtractionIssue(
+                        field_name=field_name,
+                        reason="invalid_reference_boundary",
+                    )
                 )
 
-        return result
+                continue
+
+            verified_fields[field_name] = extracted_field
+
+        extraction = ApplicationExtraction(
+            company_name=verified_fields["company_name"],
+            job_title=verified_fields["job_title"],
+            application_reference=verified_fields["application_reference"],
+        )
+
+        return ApplicationExtractionProposal(
+            extraction=extraction,
+            issues=tuple(issues),
+        )
 
 
 def _has_complete_reference(
