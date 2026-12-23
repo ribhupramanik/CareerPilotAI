@@ -1,5 +1,5 @@
 import json
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from unittest.mock import Mock
 
@@ -9,8 +9,10 @@ from pydantic import ValidationError
 from app.gmail.application_extraction import (
     ApplicationExtraction,
     ApplicationExtractionError,
+    ApplicationExtractionIssue,
     ApplicationExtractionModel,
     ApplicationExtractionModelError,
+    ApplicationExtractionProposal,
     ApplicationExtractor,
     ExtractedApplicationField,
 )
@@ -787,3 +789,247 @@ def test_extractor_rejects_reference_with_surrounding_characters(
 
     with pytest.raises(ApplicationExtractionError):
         extractor.extract(content)
+
+
+def test_review_proposal_preserves_verified_fields(
+    extractor,
+    extraction_model,
+    email_content,
+):
+    extraction_model.generate_json.return_value = json.dumps(create_extraction())
+
+    proposal = extractor.extract_for_review(email_content)
+
+    assert isinstance(
+        proposal,
+        ApplicationExtractionProposal,
+    )
+
+    assert proposal.extraction.company_name.value == "Nova Analytics"
+
+    assert proposal.extraction.job_title.value == "Junior AI Engineer"
+
+    assert proposal.extraction.application_reference.value == "NA-2026-1042"
+
+    assert proposal.issues == ()
+    assert proposal.requires_manual_review is True
+
+    extraction_model.generate_json.assert_called_once()
+
+
+def test_review_proposal_discards_invalid_reference(
+    extractor,
+    extraction_model,
+    email_content,
+):
+    payload = create_extraction()
+
+    payload["application_reference"]["value"] = "NA-2026-104"
+
+    extraction_model.generate_json.return_value = json.dumps(payload)
+
+    proposal = extractor.extract_for_review(email_content)
+
+    assert proposal.extraction.company_name.value == "Nova Analytics"
+
+    assert proposal.extraction.job_title.value == "Junior AI Engineer"
+
+    assert proposal.extraction.application_reference is None
+
+    assert proposal.issues == (
+        ApplicationExtractionIssue(
+            field_name="application_reference",
+            reason="invalid_reference_boundary",
+        ),
+    )
+
+    assert proposal.requires_manual_review is True
+
+    extraction_model.generate_json.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "company_name",
+        "job_title",
+        "application_reference",
+    ],
+)
+def test_review_proposal_discards_unverified_evidence(
+    extractor,
+    extraction_model,
+    email_content,
+    field_name,
+):
+    payload = create_extraction()
+
+    payload[field_name] = {
+        "value": "Fabricated Information",
+        "source": "body_text",
+        "quote": "Your details are Fabricated Information.",
+    }
+
+    extraction_model.generate_json.return_value = json.dumps(payload)
+
+    proposal = extractor.extract_for_review(email_content)
+
+    assert (
+        getattr(
+            proposal.extraction,
+            field_name,
+        )
+        is None
+    )
+
+    for other_field in (
+        "company_name",
+        "job_title",
+        "application_reference",
+    ):
+        if other_field != field_name:
+            assert (
+                getattr(
+                    proposal.extraction,
+                    other_field,
+                )
+                is not None
+            )
+
+    assert proposal.issues == (
+        ApplicationExtractionIssue(
+            field_name=field_name,
+            reason="unverified_evidence",
+        ),
+    )
+
+    assert "Fabricated Information" not in repr(proposal.issues)
+
+    assert proposal.requires_manual_review is True
+
+
+def test_review_proposal_collects_multiple_issues(
+    extractor,
+    extraction_model,
+    email_content,
+):
+    payload = create_extraction()
+
+    payload["company_name"] = {
+        "value": "Invented Company",
+        "source": "body_text",
+        "quote": "Application at Invented Company",
+    }
+
+    payload["job_title"] = {
+        "value": "Invented Job",
+        "source": "subject",
+        "quote": "Application for Invented Job",
+    }
+
+    payload["application_reference"]["value"] = "NA-2026-104"
+
+    extraction_model.generate_json.return_value = json.dumps(payload)
+
+    proposal = extractor.extract_for_review(email_content)
+
+    assert proposal.extraction.company_name is None
+    assert proposal.extraction.job_title is None
+    assert proposal.extraction.application_reference is None
+
+    assert proposal.issues == (
+        ApplicationExtractionIssue(
+            field_name="company_name",
+            reason="unverified_evidence",
+        ),
+        ApplicationExtractionIssue(
+            field_name="job_title",
+            reason="unverified_evidence",
+        ),
+        ApplicationExtractionIssue(
+            field_name="application_reference",
+            reason="invalid_reference_boundary",
+        ),
+    )
+
+    assert proposal.requires_manual_review is True
+
+
+def test_review_proposal_distinguishes_unknown_fields(
+    extractor,
+    extraction_model,
+    email_content,
+):
+    extraction_model.generate_json.return_value = json.dumps(empty_extraction())
+
+    proposal = extractor.extract_for_review(email_content)
+
+    assert proposal.extraction.company_name is None
+    assert proposal.extraction.job_title is None
+    assert proposal.extraction.application_reference is None
+
+    assert proposal.issues == ()
+    assert proposal.requires_manual_review is True
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        "not-json",
+        ('{"company_name":123,"job_title":null,"application_reference":null}'),
+    ],
+)
+def test_review_proposal_rejects_invalid_model_outputs(
+    extractor,
+    extraction_model,
+    email_content,
+    response,
+):
+    extraction_model.generate_json.return_value = response
+
+    with pytest.raises(ApplicationExtractionError):
+        extractor.extract_for_review(email_content)
+
+
+def test_review_proposal_sanitizes_model_failure(
+    extractor,
+    extraction_model,
+    email_content,
+):
+    extraction_model.generate_json.side_effect = ApplicationExtractionModelError(
+        "sensitive-test-detail"
+    )
+
+    with pytest.raises(ApplicationExtractionError) as error:
+        extractor.extract_for_review(email_content)
+
+    assert "sensitive-test-detail" not in str(error.value)
+    assert email_content.body_text not in str(error.value)
+
+
+def test_review_proposal_is_immutable(
+    extractor,
+    extraction_model,
+    email_content,
+):
+    extraction_model.generate_json.return_value = json.dumps(create_extraction())
+
+    proposal = extractor.extract_for_review(email_content)
+
+    with pytest.raises(FrozenInstanceError):
+        proposal.extraction = ApplicationExtraction(
+            company_name=None,
+            job_title=None,
+            application_reference=None,
+        )
+
+
+def test_application_extraction_issue_is_immutable():
+    issue = ApplicationExtractionIssue(
+        field_name="application_reference",
+        reason="invalid_reference_boundary",
+    )
+
+    with pytest.raises(FrozenInstanceError):
+        issue.reason = "unverified_evidence"
