@@ -1,6 +1,9 @@
 from app.db.base import Base
 from app.models.auth_session import AuthSession
 from app.models.connected_account import ConnectedAccount
+from app.models.gmail_application_proposal import (
+    GmailApplicationProposal,
+)
 from app.models.gmail_email import GmailEmail
 from app.models.gmail_email_classification import GmailEmailClassification
 from app.models.login_identity import LoginIdentity
@@ -18,4 +21,5 @@ __all__ = [
     "OAuthTransaction",
     "User",
     "GmailEmailClassification",
+    "GmailApplicationProposal",
 ]
