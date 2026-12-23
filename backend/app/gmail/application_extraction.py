@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any, Literal, Protocol, Self
 
 from pydantic import (
@@ -16,6 +17,7 @@ MAX_EXTRACTION_SUBJECT_LENGTH = 500
 MAX_EXTRACTION_BODY_LENGTH = 12000
 MAX_EXTRACTION_RESPONSE_LENGTH = 32768
 
+APPLICATION_REFERENCE_TOKEN_PATTERN = re.compile(r"\w+(?:[./-]+\w+)*")
 
 APPLICATION_EXTRACTION_PROMPT_VERSION = "2"
 
@@ -238,14 +240,19 @@ class ApplicationExtractor:
             "body_text": body_text,
         }
 
-        payload = {
-            **sources,
-            "subject_truncated": (
+        truncated_sources = {
+            "subject": (
                 content.subject is not None and len(content.subject) > MAX_EXTRACTION_SUBJECT_LENGTH
             ),
-            "body_truncated": (
+            "body_text": (
                 content.body_truncated or len(content.body_text) > MAX_EXTRACTION_BODY_LENGTH
             ),
+        }
+
+        payload = {
+            **sources,
+            "subject_truncated": truncated_sources["subject"],
+            "body_truncated": truncated_sources["body_text"],
         }
 
         try:
@@ -274,10 +281,13 @@ class ApplicationExtractor:
         except ValidationError:
             raise ApplicationExtractionError("Invalid application extraction response") from None
 
-        for extracted_field in (
-            result.company_name,
-            result.job_title,
-            result.application_reference,
+        for field_name, extracted_field in (
+            ("company_name", result.company_name),
+            ("job_title", result.job_title),
+            (
+                "application_reference",
+                result.application_reference,
+            ),
         ):
             if extracted_field is None:
                 continue
@@ -289,4 +299,39 @@ class ApplicationExtractor:
                     "Application extraction evidence could not be verified"
                 )
 
+            if field_name == "application_reference" and not _has_complete_reference(
+                extracted_field=extracted_field,
+                source_text=source_text,
+                source_truncated=truncated_sources[extracted_field.source],
+            ):
+                raise ApplicationExtractionError(
+                    "Application reference boundary could not be verified"
+                )
+
         return result
+
+
+def _has_complete_reference(
+    *,
+    extracted_field: ExtractedApplicationField,
+    source_text: str,
+    source_truncated: bool,
+) -> bool:
+    quote_pattern = re.compile(rf"(?={re.escape(extracted_field.quote)})")
+
+    for reference_match in APPLICATION_REFERENCE_TOKEN_PATTERN.finditer(source_text):
+        if reference_match.group() != extracted_field.value:
+            continue
+
+        if source_truncated and not source_text[reference_match.end() :].strip("./-"):
+            continue
+
+        for quote_match in quote_pattern.finditer(source_text):
+            quote_start = quote_match.start()
+
+            quote_end = quote_start + len(extracted_field.quote)
+
+            if quote_start <= reference_match.start() and reference_match.end() <= quote_end:
+                return True
+
+    return False

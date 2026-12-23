@@ -508,3 +508,282 @@ def test_extractor_sanitizes_model_failure(
 
     assert "sensitive-test-detail" not in str(error.value)
     assert email_content.body_text not in str(error.value)
+
+
+def reference_extraction(value, source, quote):
+    payload = empty_extraction()
+
+    payload["application_reference"] = {
+        "value": value,
+        "source": source,
+        "quote": quote,
+    }
+
+    return payload
+
+
+@pytest.mark.parametrize(
+    "source,source_text,value,truncated",
+    [
+        (
+            "body_text",
+            "Application reference: AP-004872.",
+            "AP-004872",
+            False,
+        ),
+        (
+            "body_text",
+            "Your reference is (REQ/2026.004).",
+            "REQ/2026.004",
+            False,
+        ),
+        (
+            "body_text",
+            "Application ID: CAND_00040",
+            "CAND_00040",
+            False,
+        ),
+        (
+            "subject",
+            "Application ID:000012",
+            "000012",
+            False,
+        ),
+        (
+            "body_text",
+            "Application reference: Ä-003.",
+            "Ä-003",
+            False,
+        ),
+        (
+            "body_text",
+            "Reference AP-004872; the next step is",
+            "AP-004872",
+            True,
+        ),
+        (
+            "subject",
+            "Application ref HR-998",
+            "HR-998",
+            False,
+        ),
+    ],
+)
+def test_extractor_accepts_complete_reference_tokens(
+    extractor,
+    extraction_model,
+    email_content,
+    source,
+    source_text,
+    value,
+    truncated,
+):
+    content = replace(
+        email_content,
+        **{source: source_text},
+        body_truncated=truncated,
+    )
+
+    extraction_model.generate_json.return_value = json.dumps(
+        reference_extraction(
+            value,
+            source,
+            source_text,
+        )
+    )
+
+    result = extractor.extract(content)
+
+    assert result.application_reference.value == value
+
+
+@pytest.mark.parametrize(
+    "source_text,quote,value",
+    [
+        (
+            "Reference AD-1042.",
+            "Reference AD-1042.",
+            "AD-104",
+        ),
+        (
+            "Reference AD-1042.",
+            "Reference AD-104",
+            "AD-104",
+        ),
+        (
+            "Reference AD-1042.",
+            "Reference AD-1042.",
+            "1042",
+        ),
+        (
+            "Reference AD-1042.",
+            "Reference AD-1042.",
+            "104",
+        ),
+        (
+            "Reference REF.00819.",
+            "Reference REF.00819.",
+            "REF",
+        ),
+        (
+            "Reference REQ/2026.004.",
+            "Reference REQ/2026.004.",
+            "2026.004",
+        ),
+        (
+            "Earlier ID: AD-104. Current reference: AD-1042.",
+            "Current reference: AD-104",
+            "AD-104",
+        ),
+        (
+            "Reference REF-Ä123.",
+            "Reference REF-Ä123.",
+            "123",
+        ),
+    ],
+)
+def test_extractor_rejects_partial_reference_tokens(
+    extractor,
+    extraction_model,
+    email_content,
+    source_text,
+    quote,
+    value,
+):
+    content = replace(
+        email_content,
+        body_text=source_text,
+    )
+
+    extraction_model.generate_json.return_value = json.dumps(
+        reference_extraction(
+            value,
+            "body_text",
+            quote,
+        )
+    )
+
+    with pytest.raises(ApplicationExtractionError):
+        extractor.extract(content)
+
+
+def test_extractor_accepts_complete_reference_in_repeated_quote(
+    extractor,
+    extraction_model,
+    email_content,
+):
+    content = replace(
+        email_content,
+        body_text=("Reference AD-1042. Reference AD-104."),
+    )
+
+    extraction_model.generate_json.return_value = json.dumps(
+        reference_extraction(
+            "AD-104",
+            "body_text",
+            "Reference AD-104",
+        )
+    )
+
+    result = extractor.extract(content)
+
+    assert result.application_reference.value == "AD-104"
+
+
+@pytest.mark.parametrize(
+    "body_text",
+    [
+        "Reference: AD-104",
+        "Reference: AD-104.",
+        "Reference: AD-104-",
+    ],
+)
+def test_extractor_rejects_reference_at_truncated_boundary(
+    extractor,
+    extraction_model,
+    email_content,
+    body_text,
+):
+    content = replace(
+        email_content,
+        body_text=body_text,
+        body_truncated=True,
+    )
+
+    extraction_model.generate_json.return_value = json.dumps(
+        reference_extraction(
+            "AD-104",
+            "body_text",
+            "Reference: AD-104",
+        )
+    )
+
+    with pytest.raises(ApplicationExtractionError):
+        extractor.extract(content)
+
+
+@pytest.mark.parametrize(
+    "source,limit",
+    [
+        ("subject", 500),
+        ("body_text", 12000),
+    ],
+)
+def test_extractor_rejects_reference_cut_by_input_limit(
+    extractor,
+    extraction_model,
+    email_content,
+    source,
+    limit,
+):
+    ending = " Reference: AD-104"
+
+    source_text = "x" * (limit - len(ending)) + ending + "2"
+
+    content = replace(
+        email_content,
+        **{source: source_text},
+    )
+
+    extraction_model.generate_json.return_value = json.dumps(
+        reference_extraction(
+            "AD-104",
+            source,
+            "Reference: AD-104",
+        )
+    )
+
+    with pytest.raises(ApplicationExtractionError):
+        extractor.extract(content)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "AD-1042.",
+        " AD-1042",
+    ],
+)
+def test_extractor_rejects_reference_with_surrounding_characters(
+    extractor,
+    extraction_model,
+    email_content,
+    value,
+):
+    source_text = "Application reference: AD-1042."
+
+    content = replace(
+        email_content,
+        body_text=source_text,
+    )
+
+    extraction_model.generate_json.return_value = json.dumps(
+        reference_extraction(
+            value,
+            "body_text",
+            source_text,
+        )
+    )
+
+    with pytest.raises(ApplicationExtractionError):
+        extractor.extract(content)
