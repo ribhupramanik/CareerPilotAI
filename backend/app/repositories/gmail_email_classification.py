@@ -31,7 +31,7 @@ class GmailEmailClassificationData:
     reviewed_at: datetime | None
 
 
-def _to_classification_data(
+def to_classification_data(
     classification: GmailEmailClassification,
 ) -> GmailEmailClassificationData:
     return GmailEmailClassificationData(
@@ -158,7 +158,7 @@ class GmailEmailClassificationRepository:
         if classification is None:
             return None
 
-        return _to_classification_data(classification)
+        return to_classification_data(classification)
 
     def review(
         self,
@@ -196,7 +196,7 @@ class GmailEmailClassificationRepository:
 
             self._session.flush()
 
-        return _to_classification_data(classification)
+        return to_classification_data(classification)
 
     def list_unclassified_message_ids(
         self,

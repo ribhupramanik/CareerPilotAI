@@ -6,11 +6,12 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Query,
     Request,
     Response,
     status,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import (
@@ -31,7 +32,11 @@ from app.gmail.encryption import (
     create_gmail_content_cipher,
 )
 from app.repositories.connected_account import ConnectedAccountRepository
-from app.repositories.gmail_email import GmailEmailRepository
+from app.repositories.gmail_email import (
+    GmailEmailCursor,
+    GmailEmailRepository,
+    GmailEmailReviewFilter,
+)
 from app.repositories.gmail_email_classification import (
     GmailEmailClassificationRepository,
 )
@@ -73,6 +78,28 @@ class GmailClassificationResponse(BaseModel):
     classified_at: datetime
     reviewed_category: EmailCategory | None
     reviewed_at: datetime | None
+
+
+class GmailEmailSummaryResponse(BaseModel):
+    id: UUID
+    received_at: datetime
+    subject: str | None = Field(repr=False)
+    sender: str | None = Field(repr=False)
+    snippet: str = Field(repr=False)
+    body_truncated: bool
+    classification: GmailClassificationResponse | None
+
+
+class GmailEmailCursorResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    received_at: datetime
+    email_id: UUID
+
+
+class GmailEmailListResponse(BaseModel):
+    items: list[GmailEmailSummaryResponse]
+    next_cursor: GmailEmailCursorResponse | None
 
 
 class GmailEmailDetailResponse(BaseModel):
@@ -263,3 +290,94 @@ def list_gmail_accounts(
         )
         for account in accounts
     ]
+
+
+@router.get(
+    "/accounts/{account_id}/emails",
+    response_model=GmailEmailListResponse,
+)
+def list_stored_gmail_emails(
+    account_id: UUID,
+    request: Request,
+    response: Response,
+    current_user: Annotated[
+        CurrentUser,
+        Depends(get_gmail_current_user),
+    ],
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    review_status: GmailEmailReviewFilter = "all",
+    before_received_at: AwareDatetime | None = None,
+    before_email_id: UUID | None = None,
+) -> GmailEmailListResponse:
+    if (before_received_at is None) != (before_email_id is None):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Both pagination cursor fields are required",
+            headers=NO_STORE_HEADERS,
+        )
+
+    before = None
+
+    if before_received_at is not None and before_email_id is not None:
+        before = GmailEmailCursor(
+            received_at=before_received_at,
+            email_id=before_email_id,
+        )
+
+    settings = request.app.state.settings
+
+    session_factory = get_session_factory(request)
+
+    try:
+        cipher = create_gmail_content_cipher(settings.email_encryption_key)
+
+        with session_factory() as session:
+            page = GmailEmailRepository(
+                session,
+                cipher,
+            ).list_page(
+                user_id=current_user.id,
+                account_id=account_id,
+                limit=limit,
+                review_status=review_status,
+                before=before,
+            )
+
+            if page is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Connected Gmail account not found",
+                    headers=NO_STORE_HEADERS,
+                )
+
+    except (
+        GmailContentEncryptionError,
+        SQLAlchemyError,
+    ):
+        raise gmail_email_service_unavailable() from None
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return GmailEmailListResponse(
+        items=[
+            GmailEmailSummaryResponse(
+                id=item.email.id,
+                received_at=item.email.content.received_at,
+                subject=item.email.content.subject,
+                sender=item.email.content.sender,
+                snippet=item.email.content.snippet,
+                body_truncated=item.email.content.body_truncated,
+                classification=(
+                    GmailClassificationResponse.model_validate(item.classification)
+                    if item.classification is not None
+                    else None
+                ),
+            )
+            for item in page.items
+        ],
+        next_cursor=(
+            GmailEmailCursorResponse.model_validate(page.next_cursor)
+            if page.next_cursor is not None
+            else None
+        ),
+    )
