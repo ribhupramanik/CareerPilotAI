@@ -2,10 +2,15 @@ from typing import Any
 
 import httpx
 
+from app.gmail.application_extraction import (
+    ApplicationExtractionModelError,
+)
 from app.gmail.classification import EmailClassificationModelError
 
 OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
+
 OLLAMA_CLASSIFICATION_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
+OLLAMA_APPLICATION_EXTRACTION_MODEL = OLLAMA_CLASSIFICATION_MODEL
 
 OLLAMA_CONNECT_TIMEOUT = 5.0
 OLLAMA_INFERENCE_TIMEOUT = 120.0
@@ -13,8 +18,17 @@ OLLAMA_INFERENCE_TIMEOUT = 120.0
 OLLAMA_CONTEXT_LENGTH = 8192
 OLLAMA_MAX_OUTPUT_TOKENS = 96
 
+OLLAMA_EXTRACTION_CONTEXT_LENGTH = 16384
+OLLAMA_EXTRACTION_MAX_OUTPUT_TOKENS = 2048
 
-class OllamaEmailClassificationModel:
+
+class _OllamaStructuredModel:
+    _model_name: str
+    _context_length: int
+    _max_output_tokens: int
+    _task_name: str
+    _error_type: type[RuntimeError]
+
     def __init__(
         self,
         *,
@@ -30,7 +44,7 @@ class OllamaEmailClassificationModel:
         response_schema: dict[str, Any],
     ) -> str:
         payload = {
-            "model": OLLAMA_CLASSIFICATION_MODEL,
+            "model": self._model_name,
             "messages": [
                 {
                     "role": "system",
@@ -46,8 +60,8 @@ class OllamaEmailClassificationModel:
             "think": False,
             "options": {
                 "temperature": 0,
-                "num_predict": OLLAMA_MAX_OUTPUT_TOKENS,
-                "num_ctx": OLLAMA_CONTEXT_LENGTH,
+                "num_predict": self._max_output_tokens,
+                "num_ctx": self._context_length,
             },
         }
 
@@ -67,30 +81,26 @@ class OllamaEmailClassificationModel:
                 )
 
         except httpx.RequestError:
-            raise EmailClassificationModelError(
-                "Unable to communicate with local classification model"
+            raise self._error_type(
+                f"Unable to communicate with local {self._task_name} model"
             ) from None
 
         if response.status_code != 200:
-            raise EmailClassificationModelError("Local classification model request failed")
+            raise self._error_type(f"Local {self._task_name} model request failed")
 
         try:
             document = response.json()
 
         except ValueError:
-            raise EmailClassificationModelError(
-                "Invalid local classification model response"
-            ) from None
+            raise self._error_type(f"Invalid local {self._task_name} model response") from None
 
         if (
             not isinstance(document, dict)
-            or document.get("model") != OLLAMA_CLASSIFICATION_MODEL
+            or document.get("model") != self._model_name
             or document.get("done") is not True
             or document.get("done_reason") != "stop"
         ):
-            raise EmailClassificationModelError(
-                "Invalid or incomplete local classification response"
-            )
+            raise self._error_type(f"Invalid or incomplete local {self._task_name} response")
 
         message = document.get("message")
 
@@ -99,11 +109,27 @@ class OllamaEmailClassificationModel:
             or message.get("role") != "assistant"
             or message.get("tool_calls")
         ):
-            raise EmailClassificationModelError("Invalid local classification model message")
+            raise self._error_type(f"Invalid local {self._task_name} model message")
 
         content = message.get("content")
 
         if not isinstance(content, str) or not content.strip():
-            raise EmailClassificationModelError("Empty or invalid local classification output")
+            raise self._error_type(f"Empty or invalid local {self._task_name} output")
 
         return content
+
+
+class OllamaEmailClassificationModel(_OllamaStructuredModel):
+    _model_name = OLLAMA_CLASSIFICATION_MODEL
+    _context_length = OLLAMA_CONTEXT_LENGTH
+    _max_output_tokens = OLLAMA_MAX_OUTPUT_TOKENS
+    _task_name = "classification"
+    _error_type = EmailClassificationModelError
+
+
+class OllamaApplicationExtractionModel(_OllamaStructuredModel):
+    _model_name = OLLAMA_APPLICATION_EXTRACTION_MODEL
+    _context_length = OLLAMA_EXTRACTION_CONTEXT_LENGTH
+    _max_output_tokens = OLLAMA_EXTRACTION_MAX_OUTPUT_TOKENS
+    _task_name = "application extraction"
+    _error_type = ApplicationExtractionModelError
