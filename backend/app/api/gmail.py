@@ -20,14 +20,26 @@ from app.api.auth import (
     get_session_factory,
     require_csrf,
 )
+from app.auth.google_oauth import (
+    IDENTITY_SCOPES,
+    PURPOSE_SCOPES,
+    GoogleOAuthPurpose,
+)
 from app.gmail.classification import EmailCategory
 from app.gmail.encryption import (
     GmailContentEncryptionError,
     create_gmail_content_cipher,
 )
+from app.repositories.connected_account import ConnectedAccountRepository
 from app.repositories.gmail_email import GmailEmailRepository
 from app.repositories.gmail_email_classification import (
     GmailEmailClassificationRepository,
+)
+
+SUPPORTED_INTEGRATION_PURPOSES = (
+    GoogleOAuthPurpose.GMAIL_READ,
+    GoogleOAuthPurpose.GMAIL_SEND,
+    GoogleOAuthPurpose.CALENDAR_EVENTS,
 )
 
 router = APIRouter(
@@ -40,6 +52,14 @@ class GmailClassificationReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reviewed_category: EmailCategory
+
+
+class GmailAccountResponse(BaseModel):
+    id: UUID
+    email: str
+    provider: Literal["google"]
+    is_login_identity: bool
+    granted_permissions: list[GoogleOAuthPurpose]
 
 
 class GmailClassificationResponse(BaseModel):
@@ -200,3 +220,46 @@ def review_email_classification(
     response.headers["Cache-Control"] = "no-store"
 
     return result
+
+
+@router.get(
+    "/accounts",
+    response_model=list[GmailAccountResponse],
+)
+def list_gmail_accounts(
+    request: Request,
+    response: Response,
+    current_user: Annotated[
+        CurrentUser,
+        Depends(get_gmail_current_user),
+    ],
+) -> list[GmailAccountResponse]:
+    session_factory = get_session_factory(request)
+
+    try:
+        with session_factory() as session:
+            accounts = ConnectedAccountRepository(session).list_google_accounts(
+                user_id=current_user.id,
+            )
+
+    except SQLAlchemyError:
+        raise gmail_email_service_unavailable() from None
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return [
+        GmailAccountResponse(
+            id=account.id,
+            email=account.email,
+            provider=account.provider,
+            is_login_identity=account.is_login_identity,
+            granted_permissions=[
+                purpose
+                for purpose in SUPPORTED_INTEGRATION_PURPOSES
+                if set(PURPOSE_SCOPES[purpose])
+                .difference(IDENTITY_SCOPES)
+                .issubset(account.granted_scopes)
+            ],
+        )
+        for account in accounts
+    ]
