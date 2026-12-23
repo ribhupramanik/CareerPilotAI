@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
@@ -1098,3 +1099,610 @@ def test_review_rolls_back_when_commit_fails(
     assert "Private commit failure" not in response.text
 
     assert read_classification(context) == original
+
+
+def email_list_path(context, *, account_id=None):
+    resolved_account_id = account_id if account_id is not None else context.account_id
+
+    return f"/gmail/accounts/{resolved_account_id}/emails"
+
+
+def store_listing_email(
+    context,
+    *,
+    message_id,
+    received_at=None,
+    user_id=None,
+    account_id=None,
+    review_state="unclassified",
+):
+    resolved_user_id = user_id if user_id is not None else context.user_id
+
+    resolved_account_id = account_id if account_id is not None else context.account_id
+
+    content = replace(
+        context.content,
+        message_id=message_id,
+        thread_id=f"thread-{message_id}",
+        received_at=(received_at if received_at is not None else context.content.received_at),
+    )
+
+    cipher = create_gmail_content_cipher(context.encryption_key)
+
+    with context.session_factory() as session:
+        saved = GmailEmailRepository(
+            session,
+            cipher,
+        ).save(
+            user_id=resolved_user_id,
+            account_id=resolved_account_id,
+            content=content,
+        )
+
+        assert saved is not None
+        assert saved.created is True
+
+        if review_state != "unclassified":
+            repository = GmailEmailClassificationRepository(session)
+
+            prediction = repository.save_prediction(
+                user_id=resolved_user_id,
+                account_id=resolved_account_id,
+                email_id=saved.id,
+                predicted_category=EmailCategory.APPLICATION_ACKNOWLEDGEMENT,
+                model_name=MODEL_NAME,
+                prompt_version="2",
+                prompt_sha256="a" * 64,
+            )
+
+            assert prediction is not None
+
+            if review_state == "reviewed":
+                reviewed = repository.review(
+                    user_id=resolved_user_id,
+                    account_id=resolved_account_id,
+                    email_id=saved.id,
+                    reviewed_category=EmailCategory.APPLICATION_UPDATE,
+                )
+
+                assert reviewed is not None
+
+        session.commit()
+
+        return saved.id
+
+
+def list_emails(
+    context,
+    *,
+    params=None,
+    account_id=None,
+    headers=None,
+):
+    return context.client.get(
+        email_list_path(
+            context,
+            account_id=account_id,
+        ),
+        params=params,
+        headers=(cookie_headers(context.issued) if headers is None else headers),
+    )
+
+
+def cursor_parameters(cursor):
+    return {
+        "before_received_at": cursor["received_at"],
+        "before_email_id": cursor["email_id"],
+    }
+
+
+def test_email_list_returns_owned_email_summaries(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    create_classification(context)
+
+    unclassified_id = store_listing_email(
+        context,
+        message_id="listing-unclassified",
+    )
+
+    store_listing_email(
+        context,
+        message_id="listing-secondary",
+        account_id=context.secondary_account_id,
+    )
+
+    store_listing_email(
+        context,
+        message_id="listing-outsider",
+        user_id=context.outsider_session.user_id,
+        account_id=context.outsider_account_id,
+    )
+
+    response = list_emails(context)
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+    payload = response.json()
+
+    assert set(payload) == {
+        "items",
+        "next_cursor",
+    }
+
+    assert payload["next_cursor"] is None
+    assert len(payload["items"]) == 2
+
+    items = {item["id"]: item for item in payload["items"]}
+
+    assert set(items) == {
+        str(context.email_id),
+        str(unclassified_id),
+    }
+
+    original = items[str(context.email_id)]
+
+    assert set(original) == {
+        "id",
+        "received_at",
+        "subject",
+        "sender",
+        "snippet",
+        "body_truncated",
+        "classification",
+    }
+
+    assert original["subject"] == context.content.subject
+    assert original["sender"] == context.content.sender
+    assert original["snippet"] == context.content.snippet
+    assert original["body_truncated"] is False
+
+    assert datetime.fromisoformat(original["received_at"]) == context.content.received_at
+
+    assert original["classification"]["review_status"] == "pending"
+
+    assert (
+        original["classification"]["predicted_category"]
+        == EmailCategory.APPLICATION_ACKNOWLEDGEMENT.value
+    )
+
+    assert items[str(unclassified_id)]["classification"] is None
+
+    assert context.content.body_text not in response.text
+    assert context.ciphertext not in response.text
+    assert context.content.message_id not in response.text
+    assert context.content.thread_id not in response.text
+
+    assert context.issued.token.get_secret_value() not in response.text
+
+
+def test_email_list_uses_stable_cursor_pagination(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    newest_id = store_listing_email(
+        context,
+        message_id="listing-newest",
+        received_at=(context.content.received_at + timedelta(hours=1)),
+    )
+
+    tied_first_id = store_listing_email(
+        context,
+        message_id="listing-tied-first",
+    )
+
+    tied_second_id = store_listing_email(
+        context,
+        message_id="listing-tied-second",
+    )
+
+    tied_ids = sorted(
+        [
+            context.email_id,
+            tied_first_id,
+            tied_second_id,
+        ],
+        reverse=True,
+    )
+
+    first = list_emails(
+        context,
+        params={"limit": 2},
+    )
+
+    assert first.status_code == 200
+
+    first_page = first.json()
+
+    assert [item["id"] for item in first_page["items"]] == [
+        str(newest_id),
+        str(tied_ids[0]),
+    ]
+
+    cursor = first_page["next_cursor"]
+
+    assert cursor is not None
+
+    assert cursor["email_id"] == str(tied_ids[0])
+
+    assert datetime.fromisoformat(cursor["received_at"]) == context.content.received_at
+
+    inserted_id = store_listing_email(
+        context,
+        message_id="listing-inserted-after-first-page",
+        received_at=(context.content.received_at + timedelta(hours=2)),
+    )
+
+    second = list_emails(
+        context,
+        params={
+            "limit": 2,
+            **cursor_parameters(cursor),
+        },
+    )
+
+    assert second.status_code == 200
+
+    second_page = second.json()
+
+    second_ids = [item["id"] for item in second_page["items"]]
+
+    assert second_ids == [
+        str(tied_ids[1]),
+        str(tied_ids[2]),
+    ]
+
+    assert str(inserted_id) not in second_ids
+    assert second_page["next_cursor"] is None
+
+
+def test_email_list_uses_default_page_size(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    for index in range(20):
+        store_listing_email(
+            context,
+            message_id=f"listing-default-{index:02d}",
+        )
+
+    first = list_emails(context)
+
+    assert first.status_code == 200
+
+    first_page = first.json()
+
+    assert len(first_page["items"]) == 20
+    assert first_page["next_cursor"] is not None
+
+    second = list_emails(
+        context,
+        params=cursor_parameters(first_page["next_cursor"]),
+    )
+
+    assert second.status_code == 200
+
+    second_page = second.json()
+
+    assert len(second_page["items"]) == 1
+    assert second_page["next_cursor"] is None
+
+    first_ids = {item["id"] for item in first_page["items"]}
+
+    assert second_page["items"][0]["id"] not in first_ids
+
+
+@pytest.mark.parametrize(
+    "review_status",
+    [
+        "all",
+        "unclassified",
+        "pending",
+        "reviewed",
+    ],
+)
+def test_email_list_filters_by_review_status(
+    gmail_detail_context,
+    review_status,
+):
+    context = gmail_detail_context
+
+    create_classification(context)
+
+    reviewed_id = store_listing_email(
+        context,
+        message_id="listing-reviewed",
+        review_state="reviewed",
+    )
+
+    unclassified_id = store_listing_email(
+        context,
+        message_id="listing-unclassified",
+    )
+
+    expected_ids = {
+        "all": {
+            str(context.email_id),
+            str(reviewed_id),
+            str(unclassified_id),
+        },
+        "unclassified": {
+            str(unclassified_id),
+        },
+        "pending": {
+            str(context.email_id),
+        },
+        "reviewed": {
+            str(reviewed_id),
+        },
+    }
+
+    response = list_emails(
+        context,
+        params={
+            "review_status": review_status,
+            "limit": 50,
+        },
+    )
+
+    assert response.status_code == 200
+
+    payload = response.json()
+
+    assert {item["id"] for item in payload["items"]} == expected_ids[review_status]
+
+    assert payload["next_cursor"] is None
+
+
+def test_email_list_returns_empty_owned_account(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    response = list_emails(
+        context,
+        account_id=context.secondary_account_id,
+    )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "items": [],
+        "next_cursor": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing_cookie",
+        "invalid_cookie",
+        "bearer_token",
+    ],
+)
+def test_email_list_requires_authentication(
+    gmail_detail_context,
+    scenario,
+):
+    context = gmail_detail_context
+
+    headers = {
+        "missing_cookie": {},
+        "invalid_cookie": {
+            "Cookie": f"{SESSION_COOKIE}=invalid-token",
+        },
+        "bearer_token": {
+            "Authorization": (f"Bearer {context.issued.token.get_secret_value()}"),
+        },
+    }
+
+    response = list_emails(
+        context,
+        headers=headers[scenario],
+    )
+
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "wrong_user",
+        "foreign_account",
+        "missing_account",
+    ],
+)
+def test_email_list_rejects_unavailable_account(
+    gmail_detail_context,
+    scenario,
+    monkeypatch,
+):
+    context = gmail_detail_context
+
+    decrypt = Mock(side_effect=AssertionError("Unauthorized email content must not be decrypted"))
+
+    monkeypatch.setattr(
+        GmailContentCipher,
+        "decrypt",
+        decrypt,
+    )
+
+    arguments = {
+        "wrong_user": {
+            "headers": cookie_headers(context.outsider_session),
+        },
+        "foreign_account": {
+            "account_id": context.outsider_account_id,
+        },
+        "missing_account": {
+            "account_id": uuid4(),
+        },
+    }
+
+    response = list_emails(
+        context,
+        **arguments[scenario],
+    )
+
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Connected Gmail account not found",
+    }
+
+    decrypt.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": 0},
+        {"limit": 51},
+        {"limit": "invalid"},
+        {"review_status": "invalid-status"},
+        {
+            "before_received_at": "invalid-timestamp",
+            "before_email_id": ("00000000-0000-0000-0000-000000000001"),
+        },
+        {
+            "before_received_at": "2026-12-21T10:30:00",
+            "before_email_id": ("00000000-0000-0000-0000-000000000001"),
+        },
+        {
+            "before_received_at": "2026-12-21T10:30:00Z",
+            "before_email_id": "invalid-uuid",
+        },
+        {
+            "before_received_at": "2026-12-21T10:30:00Z",
+        },
+        {
+            "before_email_id": ("00000000-0000-0000-0000-000000000001"),
+        },
+    ],
+)
+def test_email_list_rejects_invalid_query_parameters(
+    gmail_detail_context,
+    params,
+):
+    response = list_emails(
+        gmail_detail_context,
+        params=params,
+    )
+
+    assert response.status_code == 422
+
+
+def test_email_list_decrypts_only_requested_page(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    corrupted_id = store_listing_email(
+        context,
+        message_id="listing-corrupted-older-email",
+        received_at=(context.content.received_at - timedelta(hours=1)),
+    )
+
+    with context.session_factory() as session:
+        email = session.get(
+            GmailEmail,
+            corrupted_id,
+        )
+
+        assert email is not None
+
+        email.encrypted_content = "invalid-private-list-ciphertext"
+
+        session.commit()
+
+    first = list_emails(
+        context,
+        params={"limit": 1},
+    )
+
+    assert first.status_code == 200
+
+    first_page = first.json()
+
+    assert len(first_page["items"]) == 1
+
+    assert first_page["items"][0]["id"] == str(context.email_id)
+
+    assert first_page["next_cursor"] is not None
+
+    second = list_emails(
+        context,
+        params={
+            "limit": 1,
+            **cursor_parameters(first_page["next_cursor"]),
+        },
+    )
+
+    assert second.status_code == 503
+    assert second.headers["cache-control"] == "no-store"
+
+    assert "invalid-private-list-ciphertext" not in second.text
+
+
+def test_email_list_handles_missing_encryption_key(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    context.application.state.settings = Settings(
+        _env_file=None,
+        environment="test",
+        database_url=None,
+        email_encryption_key=None,
+    )
+
+    response = list_emails(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Gmail email service unavailable",
+    }
+
+
+def test_email_list_handles_unavailable_database(
+    gmail_detail_context,
+):
+    context = gmail_detail_context
+
+    context.application.state.session_factory = None
+
+    response = list_emails(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_email_list_handles_repository_database_failure(
+    gmail_detail_context,
+    monkeypatch,
+):
+    context = gmail_detail_context
+
+    monkeypatch.setattr(
+        GmailEmailRepository,
+        "list_page",
+        Mock(side_effect=SQLAlchemyError("Private email listing database failure")),
+        raising=False,
+    )
+
+    response = list_emails(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert "Private email listing database failure" not in response.text
