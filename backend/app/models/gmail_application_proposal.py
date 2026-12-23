@@ -43,10 +43,11 @@ class GmailApplicationProposal(Base):
             name="source_review_status_supported",
         ),
         CheckConstraint(
-            "(source_review_status = 'pending' "
-            "AND source_reviewed_at IS NULL) OR "
-            "(source_review_status = 'reviewed' "
-            "AND source_reviewed_at IS NOT NULL)",
+            "(source_review_status <> 'pending' "
+            "OR source_reviewed_at IS NULL) "
+            "AND "
+            "(source_review_status <> 'reviewed' "
+            "OR source_reviewed_at IS NOT NULL)",
             name="source_review_state_consistent",
         ),
         CheckConstraint(
