@@ -1,0 +1,371 @@
+{
+  "model": "qwen3:4b-instruct-2507-q4_K_M",
+  "prompt_version": "2",
+  "prompt_sha256": "9bdea0b73d14614eee3de2c0f9f93454806d80958fd26b49cf2f8e836e825fa1",
+  "dataset": "evaluation/application_extraction_holdout.json",
+  "summary": {
+    "cases": 20,
+    "correct_cases": 14,
+    "correct_fields": 52,
+    "total_fields": 60,
+    "failed_extractions": 0,
+    "exact_case_accuracy": 0.7,
+    "field_accuracy": 0.8666666666666667,
+    "mean_latency_seconds": 1.6377574417500909,
+    "median_latency_seconds": 1.7895447500004593
+  },
+  "field_metrics": {
+    "company_name": {
+      "correct": 18,
+      "true_positive": 9,
+      "predicted_present": 11,
+      "expected_present": 9,
+      "accuracy": 0.9,
+      "precision": 0.8181818181818182,
+      "recall": 1.0,
+      "f1": 0.9
+    },
+    "job_title": {
+      "correct": 14,
+      "true_positive": 10,
+      "predicted_present": 12,
+      "expected_present": 14,
+      "accuracy": 0.7,
+      "precision": 0.8333333333333334,
+      "recall": 0.7142857142857143,
+      "f1": 0.7692307692307692
+    },
+    "application_reference": {
+      "correct": 20,
+      "true_positive": 9,
+      "predicted_present": 9,
+      "expected_present": 9,
+      "accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    }
+  },
+  "results": [
+    {
+      "id": "holdout-001",
+      "expected": {
+        "company_name": "Northstar Data",
+        "job_title": "Junior Data Scientist",
+        "application_reference": "AP-004872"
+      },
+      "actual": {
+        "company_name": "Northstar Data",
+        "job_title": "Junior Data Scientist",
+        "application_reference": "AP-004872"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 2.8395299590010836
+    },
+    {
+      "id": "holdout-002",
+      "expected": {
+        "company_name": "Müller Systems",
+        "job_title": "Machine Learning Intern",
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": "Müller Systems",
+        "job_title": "Machine Learning Intern",
+        "application_reference": null
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 1.8128690410012496
+    },
+    {
+      "id": "holdout-003",
+      "expected": {
+        "company_name": "Pacific Research",
+        "job_title": "Applied AI Scientist - NLP",
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": "Pacific Research",
+        "job_title": "Applied AI Scientist - NLP",
+        "application_reference": null
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 1.831386375000875
+    },
+    {
+      "id": "holdout-004",
+      "expected": {
+        "company_name": null,
+        "job_title": "Embedded Software Engineer",
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "correct": false,
+      "error": null,
+      "latency_seconds": 0.5934428340005979
+    },
+    {
+      "id": "holdout-005",
+      "expected": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": "Q-000074"
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": "Q-000074"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 1.4632902079993073
+    },
+    {
+      "id": "holdout-006",
+      "expected": {
+        "company_name": "Orchid Networks",
+        "job_title": "Security Engineer",
+        "application_reference": "ON-093"
+      },
+      "actual": {
+        "company_name": "Orchid Networks",
+        "job_title": "Security Engineer",
+        "application_reference": "ON-093"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 2.5688827499998297
+    },
+    {
+      "id": "holdout-007",
+      "expected": {
+        "company_name": "Quartz Engineering",
+        "job_title": "Junior Software Engineer II",
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": "Quartz Engineering",
+        "job_title": "Junior Software Engineer II",
+        "application_reference": null
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 1.823384667000937
+    },
+    {
+      "id": "holdout-008",
+      "expected": {
+        "company_name": null,
+        "job_title": "Mobile Application Developer",
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "correct": false,
+      "error": null,
+      "latency_seconds": 0.5780267499994807
+    },
+    {
+      "id": "holdout-009",
+      "expected": {
+        "company_name": "BlueCircuit Technologies",
+        "job_title": "Full Stack Developer",
+        "application_reference": "BC-711"
+      },
+      "actual": {
+        "company_name": "BlueCircuit Technologies",
+        "job_title": "Full Stack Developer",
+        "application_reference": "BC-711"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 2.502000209000471
+    },
+    {
+      "id": "holdout-010",
+      "expected": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": "Rosewood Software",
+        "job_title": "DevOps Engineer",
+        "application_reference": null
+      },
+      "correct": false,
+      "error": null,
+      "latency_seconds": 1.742369083000085
+    },
+    {
+      "id": "holdout-011",
+      "expected": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": "Willow Technologies",
+        "job_title": "Computer Vision Engineer",
+        "application_reference": null
+      },
+      "correct": false,
+      "error": null,
+      "latency_seconds": 1.766220458999669
+    },
+    {
+      "id": "holdout-012",
+      "expected": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 0.5786477500005276
+    },
+    {
+      "id": "holdout-013",
+      "expected": {
+        "company_name": null,
+        "job_title": "Software Test Engineer",
+        "application_reference": "ST-00023"
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": "ST-00023"
+      },
+      "correct": false,
+      "error": null,
+      "latency_seconds": 1.4483449999988807
+    },
+    {
+      "id": "holdout-014",
+      "expected": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 0.58336779199999
+    },
+    {
+      "id": "holdout-015",
+      "expected": {
+        "company_name": "Copper Dynamics",
+        "job_title": "Robotics Engineer",
+        "application_reference": "COP-817"
+      },
+      "actual": {
+        "company_name": "Copper Dynamics",
+        "job_title": "Robotics Engineer",
+        "application_reference": "COP-817"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 2.5246701249998296
+    },
+    {
+      "id": "holdout-016",
+      "expected": {
+        "company_name": "Sterling Research",
+        "job_title": "AI Research Assistant",
+        "application_reference": "SR-642"
+      },
+      "actual": {
+        "company_name": "Sterling Research",
+        "job_title": "AI Research Assistant",
+        "application_reference": "SR-642"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 2.4545134999989386
+    },
+    {
+      "id": "holdout-017",
+      "expected": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 0.5767614579999645
+    },
+    {
+      "id": "holdout-018",
+      "expected": {
+        "company_name": null,
+        "job_title": "Research Associate",
+        "application_reference": "RA-145"
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": "Research Associate",
+        "application_reference": "RA-145"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 1.8496345000003203
+    },
+    {
+      "id": "holdout-019",
+      "expected": {
+        "company_name": null,
+        "job_title": "Graduate Engineer Trainee",
+        "application_reference": null
+      },
+      "actual": {
+        "company_name": null,
+        "job_title": null,
+        "application_reference": null
+      },
+      "correct": false,
+      "error": null,
+      "latency_seconds": 0.5761512499993842
+    },
+    {
+      "id": "holdout-020",
+      "expected": {
+        "company_name": "Ivy Automation",
+        "job_title": "Automation Engineer",
+        "application_reference": "REQ/2026.004"
+      },
+      "actual": {
+        "company_name": "Ivy Automation",
+        "job_title": "Automation Engineer",
+        "application_reference": "REQ/2026.004"
+      },
+      "correct": true,
+      "error": null,
+      "latency_seconds": 2.6416551250003977
+    }
+  ]
+}
