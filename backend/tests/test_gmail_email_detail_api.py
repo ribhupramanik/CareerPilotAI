@@ -1,3 +1,4 @@
+from base64 import urlsafe_b64encode
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -12,12 +13,47 @@ from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
+import app.api.gmail as gmail_api
+from app.auth.google_credential_service import (
+    GoogleCredentialError,
+    GoogleCredentialService,
+)
+from app.auth.google_token_client import GoogleTokenClient
 from app.core.config import Settings
-from app.gmail.classification import EmailCategory
+from app.core.encryption import create_token_cipher
+from app.core.oauth_encryption import OAuthTokenCipher
+from app.gmail.classification import (
+    EmailCategory,
+    EmailClassificationModelError,
+)
+from app.gmail.classification_service import (
+    GmailClassificationService,
+    GmailClassificationServiceError,
+)
+from app.gmail.client import (
+    GmailAPIError,
+    GmailAuthenticationError,
+    GmailClient,
+    GmailForbiddenError,
+    GmailMessage,
+    GmailMessageNotFoundError,
+    GmailMessagePage,
+    GmailMessageReference,
+    GmailQuotaError,
+)
 from app.gmail.content import GmailEmailContent
 from app.gmail.encryption import (
     GmailContentCipher,
     create_gmail_content_cipher,
+)
+from app.gmail.ollama_model import (
+    OLLAMA_CLASSIFICATION_MODEL,
+    OllamaEmailClassificationModel,
+)
+from app.gmail.sync_service import (
+    JOB_EMAIL_QUERY,
+    GmailSyncError,
+    GmailSyncService,
 )
 from app.main import create_app
 from app.models.auth_session import AuthSession
@@ -28,6 +64,7 @@ from app.repositories.gmail_email import GmailEmailRepository
 from app.repositories.gmail_email_classification import (
     GmailEmailClassificationRepository,
 )
+from app.repositories.oauth_credential import OAuthCredentialRepository
 from app.repositories.user import UserRepository
 
 TEST_ORIGIN = "http://testserver"
@@ -1706,3 +1743,1220 @@ def test_email_list_handles_repository_database_failure(
     assert response.headers["cache-control"] == "no-store"
 
     assert "Private email listing database failure" not in response.text
+
+
+@pytest.fixture
+def classification_api_context(
+    gmail_detail_context,
+    monkeypatch,
+):
+    context = gmail_detail_context
+
+    model = Mock(spec=OllamaEmailClassificationModel)
+
+    model.generate_json.return_value = '{"category":"application_acknowledgement"}'
+
+    monkeypatch.setattr(
+        gmail_api,
+        "OllamaEmailClassificationModel",
+        Mock(return_value=model),
+        raising=False,
+    )
+
+    context.classification_model = model
+
+    return context
+
+
+def classification_batch_path(
+    context,
+    *,
+    account_id=None,
+):
+    resolved_account_id = account_id if account_id is not None else context.account_id
+
+    return f"/gmail/accounts/{resolved_account_id}/classify"
+
+
+def submit_classification_batch(
+    context,
+    *,
+    payload=None,
+    headers=None,
+    account_id=None,
+):
+    return context.client.post(
+        classification_batch_path(
+            context,
+            account_id=account_id,
+        ),
+        headers=(review_headers(context.issued) if headers is None else headers),
+        json={} if payload is None else payload,
+    )
+
+
+def read_api_classification(
+    context,
+    email_id,
+):
+    with context.session_factory() as session:
+        return GmailEmailClassificationRepository(session).get_by_email_id(
+            user_id=context.user_id,
+            account_id=context.account_id,
+            email_id=email_id,
+        )
+
+
+def test_classification_api_processes_owned_unclassified_emails(
+    classification_api_context,
+):
+    context = classification_api_context
+
+    original = create_classification(
+        context,
+        reviewed=True,
+    )
+
+    first_id = store_listing_email(
+        context,
+        message_id="api-classification-first",
+    )
+
+    second_id = store_listing_email(
+        context,
+        message_id="api-classification-second",
+    )
+
+    store_listing_email(
+        context,
+        message_id="api-classification-secondary",
+        account_id=context.secondary_account_id,
+    )
+
+    store_listing_email(
+        context,
+        message_id="api-classification-outsider",
+        account_id=context.outsider_account_id,
+        user_id=context.outsider_session.user_id,
+    )
+
+    response = submit_classification_batch(
+        context,
+        payload={"limit": 25},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "selected_count": 2,
+        "created_count": 2,
+        "existing_count": 0,
+        "failed_count": 0,
+        "unavailable_count": 0,
+    }
+
+    assert context.classification_model.generate_json.call_count == 2
+
+    for email_id in [first_id, second_id]:
+        classification = read_api_classification(
+            context,
+            email_id,
+        )
+
+        assert classification is not None
+
+        assert classification.predicted_category is EmailCategory.APPLICATION_ACKNOWLEDGEMENT
+
+        assert classification.model_name == OLLAMA_CLASSIFICATION_MODEL
+
+        assert classification.review_status == "pending"
+        assert classification.reviewed_category is None
+
+    assert read_classification(context) == original
+
+    assert context.content.body_text not in response.text
+    assert context.content.subject not in response.text
+    assert context.ciphertext not in response.text
+
+    assert context.issued.token.get_secret_value() not in response.text
+
+
+def test_classification_api_does_not_repeat_existing_inference(
+    classification_api_context,
+):
+    context = classification_api_context
+
+    first = submit_classification_batch(context)
+
+    assert first.status_code == 200
+    assert first.json()["created_count"] == 1
+
+    original = read_classification(context)
+
+    second = submit_classification_batch(context)
+
+    assert second.status_code == 200
+
+    assert second.json() == {
+        "selected_count": 0,
+        "created_count": 0,
+        "existing_count": 0,
+        "failed_count": 0,
+        "unavailable_count": 0,
+    }
+
+    assert context.classification_model.generate_json.call_count == 1
+
+    assert read_classification(context) == original
+
+
+def test_classification_api_respects_requested_batch_limit(
+    classification_api_context,
+):
+    context = classification_api_context
+
+    newest_id = store_listing_email(
+        context,
+        message_id="api-classification-newest",
+        received_at=(context.content.received_at + timedelta(hours=1)),
+    )
+
+    first = submit_classification_batch(
+        context,
+        payload={"limit": 1},
+    )
+
+    assert first.status_code == 200
+    assert first.json()["selected_count"] == 1
+    assert first.json()["created_count"] == 1
+
+    assert (
+        read_api_classification(
+            context,
+            newest_id,
+        )
+        is not None
+    )
+
+    assert read_classification(context) is None
+
+    second = submit_classification_batch(context)
+
+    assert second.status_code == 200
+    assert second.json()["selected_count"] == 1
+    assert second.json()["created_count"] == 1
+
+    assert read_classification(context) is not None
+
+
+def test_classification_api_returns_empty_batch(
+    classification_api_context,
+):
+    context = classification_api_context
+
+    response = submit_classification_batch(
+        context,
+        account_id=context.secondary_account_id,
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "selected_count": 0,
+        "created_count": 0,
+        "existing_count": 0,
+        "failed_count": 0,
+        "unavailable_count": 0,
+    }
+
+    context.classification_model.generate_json.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing_cookie",
+        "invalid_cookie",
+        "bearer_token",
+    ],
+)
+def test_classification_api_requires_authentication(
+    classification_api_context,
+    scenario,
+):
+    context = classification_api_context
+
+    authentication_headers = {
+        "missing_cookie": {},
+        "invalid_cookie": {
+            "Cookie": f"{SESSION_COOKIE}=invalid-token",
+        },
+        "bearer_token": {
+            "Authorization": (f"Bearer {context.issued.token.get_secret_value()}"),
+        },
+    }
+
+    response = submit_classification_batch(
+        context,
+        headers={
+            "Origin": TEST_ORIGIN,
+            "X-CareerPilot-CSRF": "1",
+            **authentication_headers[scenario],
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+
+    context.classification_model.generate_json.assert_not_called()
+
+    assert read_classification(context) is None
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {
+            "Origin": TEST_ORIGIN,
+        },
+        {
+            "X-CareerPilot-CSRF": "1",
+        },
+        {
+            "Origin": TEST_ORIGIN,
+            "X-CareerPilot-CSRF": "0",
+        },
+        {
+            "Origin": "https://untrusted.example",
+            "X-CareerPilot-CSRF": "1",
+        },
+        {
+            "Origin": "null",
+            "X-CareerPilot-CSRF": "1",
+        },
+    ],
+)
+def test_classification_api_rejects_invalid_csrf_protection(
+    classification_api_context,
+    headers,
+):
+    context = classification_api_context
+
+    response = submit_classification_batch(
+        context,
+        headers={
+            **cookie_headers(context.issued),
+            **headers,
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Invalid CSRF protection",
+    }
+
+    context.classification_model.generate_json.assert_not_called()
+
+    assert read_classification(context) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"limit": 0},
+        {"limit": 26},
+        {"limit": True},
+        {"limit": 1.5},
+        {"limit": "2"},
+        {"limit": None},
+        {
+            "limit": 10,
+            "user_id": "another-user",
+        },
+    ],
+)
+def test_classification_api_rejects_invalid_payload(
+    classification_api_context,
+    payload,
+):
+    context = classification_api_context
+
+    response = submit_classification_batch(
+        context,
+        payload=payload,
+    )
+
+    assert response.status_code == 422
+
+    context.classification_model.generate_json.assert_not_called()
+
+    assert read_classification(context) is None
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "wrong_user",
+        "foreign_account",
+        "missing_account",
+    ],
+)
+def test_classification_api_rejects_unavailable_account(
+    classification_api_context,
+    scenario,
+):
+    context = classification_api_context
+
+    arguments = {
+        "wrong_user": {
+            "headers": review_headers(context.outsider_session),
+        },
+        "foreign_account": {
+            "account_id": context.outsider_account_id,
+        },
+        "missing_account": {
+            "account_id": uuid4(),
+        },
+    }
+
+    response = submit_classification_batch(
+        context,
+        **arguments[scenario],
+    )
+
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Connected Gmail account not found",
+    }
+
+    context.classification_model.generate_json.assert_not_called()
+
+    assert read_classification(context) is None
+
+
+def test_classification_api_reports_partial_inference_failure(
+    classification_api_context,
+):
+    context = classification_api_context
+
+    failed_id = store_listing_email(
+        context,
+        message_id="api-classification-failure",
+        received_at=(context.content.received_at + timedelta(hours=1)),
+    )
+
+    context.classification_model.generate_json.side_effect = [
+        EmailClassificationModelError("Private model error details"),
+        '{"category":"application_acknowledgement"}',
+    ]
+
+    response = submit_classification_batch(context)
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "selected_count": 2,
+        "created_count": 1,
+        "existing_count": 0,
+        "failed_count": 1,
+        "unavailable_count": 0,
+    }
+
+    assert "Private model error details" not in response.text
+
+    assert (
+        read_api_classification(
+            context,
+            failed_id,
+        )
+        is None
+    )
+
+    assert read_classification(context) is not None
+
+
+def test_classification_api_handles_missing_encryption_key(
+    classification_api_context,
+):
+    context = classification_api_context
+
+    context.application.state.settings = Settings(
+        _env_file=None,
+        environment="test",
+        database_url=None,
+        email_encryption_key=None,
+    )
+
+    response = submit_classification_batch(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    context.classification_model.generate_json.assert_not_called()
+
+    assert read_classification(context) is None
+
+
+def test_classification_api_handles_unavailable_database(
+    classification_api_context,
+):
+    context = classification_api_context
+
+    context.application.state.session_factory = None
+
+    response = submit_classification_batch(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    context.classification_model.generate_json.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SQLAlchemyError("Private classification database failure"),
+        GmailClassificationServiceError("Private classification service failure"),
+    ],
+)
+def test_classification_api_handles_service_failure(
+    classification_api_context,
+    monkeypatch,
+    error,
+):
+    context = classification_api_context
+
+    monkeypatch.setattr(
+        GmailClassificationService,
+        "classify_batch",
+        Mock(side_effect=error),
+    )
+
+    response = submit_classification_batch(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert str(error) not in response.text
+
+    context.classification_model.generate_json.assert_not_called()
+
+    assert read_classification(context) is None
+
+
+SYNC_ORIGIN = "http://127.0.0.1:8000"
+SYNC_ACCESS_TOKEN = "synthetic-sync-access-token"
+SYNC_REFRESH_TOKEN = "synthetic-sync-refresh-token"
+SYNC_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+SYNC_EMAIL_BODY = "We have received your Python Developer application."
+
+
+def create_sync_settings(
+    context,
+    **overrides,
+):
+    arguments = {
+        "_env_file": None,
+        "environment": "test",
+        "database_url": None,
+        "email_encryption_key": context.encryption_key,
+        "token_encryption_key": context.sync_token_key,
+        "google_client_id": "synthetic-google-client-id",
+        "google_client_secret": SecretStr("synthetic-google-client-secret"),
+        "google_redirect_uri": (f"{SYNC_ORIGIN}/auth/google/callback"),
+    }
+
+    arguments.update(overrides)
+
+    return Settings(**arguments)
+
+
+def save_sync_credentials(
+    context,
+    *,
+    scopes,
+):
+    cipher = OAuthTokenCipher(create_token_cipher(context.sync_token_key))
+
+    with context.session_factory() as session:
+        credential_id = OAuthCredentialRepository(
+            session,
+            cipher,
+        ).save(
+            user_id=context.user_id,
+            account_id=context.account_id,
+            access_token=SecretStr(SYNC_ACCESS_TOKEN),
+            refresh_token=SecretStr(SYNC_REFRESH_TOKEN),
+            expires_at=(datetime.now(UTC) + timedelta(hours=1)),
+            granted_scopes=list(scopes),
+        )
+
+        assert credential_id is not None
+
+        session.commit()
+
+
+@pytest.fixture
+def synchronization_api_context(
+    gmail_detail_context,
+    monkeypatch,
+):
+    context = gmail_detail_context
+
+    context.sync_token_key = SecretStr(Fernet.generate_key().decode("ascii"))
+
+    context.application.state.settings = create_sync_settings(context)
+
+    save_sync_credentials(
+        context,
+        scopes=[SYNC_READ_SCOPE],
+    )
+
+    gmail_client = Mock(spec=GmailClient)
+
+    gmail_client.list_messages.return_value = GmailMessagePage(
+        messages=(),
+        next_page_token=None,
+        result_size_estimate=0,
+    )
+
+    token_client = Mock(spec=GoogleTokenClient)
+
+    token_client.refresh_access_token.side_effect = AssertionError(
+        "Valid synthetic access token must be reused"
+    )
+
+    monkeypatch.setattr(
+        gmail_api,
+        "GmailClient",
+        Mock(return_value=gmail_client),
+        raising=False,
+    )
+
+    monkeypatch.setattr(
+        gmail_api,
+        "GoogleTokenClient",
+        Mock(return_value=token_client),
+        raising=False,
+    )
+
+    context.sync_gmail_client = gmail_client
+    context.sync_google_token_client = token_client
+
+    return context
+
+
+def synchronization_headers(issued):
+    return {
+        **cookie_headers(issued),
+        "Origin": SYNC_ORIGIN,
+        "X-CareerPilot-CSRF": "1",
+    }
+
+
+def synchronization_path(
+    context,
+    *,
+    account_id=None,
+):
+    resolved_account_id = account_id if account_id is not None else context.account_id
+
+    return f"/gmail/accounts/{resolved_account_id}/sync"
+
+
+def submit_synchronization(
+    context,
+    *,
+    payload=None,
+    headers=None,
+    account_id=None,
+):
+    return context.client.post(
+        synchronization_path(
+            context,
+            account_id=account_id,
+        ),
+        headers=(synchronization_headers(context.issued) if headers is None else headers),
+        json={} if payload is None else payload,
+    )
+
+
+def create_sync_message(
+    context,
+    *,
+    message_id,
+    thread_id,
+):
+    body_data = urlsafe_b64encode(SYNC_EMAIL_BODY.encode("utf-8")).decode("ascii")
+
+    return GmailMessage(
+        id=message_id,
+        thread_id=thread_id,
+        internal_date=context.content.received_at,
+        label_ids=("INBOX",),
+        snippet="Application received.",
+        payload={
+            "mimeType": "text/plain",
+            "headers": [
+                {
+                    "name": "Subject",
+                    "value": "Application received",
+                },
+                {
+                    "name": "From",
+                    "value": "Recruitment <careers@example.com>",
+                },
+            ],
+            "body": {
+                "data": body_data,
+            },
+        },
+    )
+
+
+def read_synchronized_email(
+    context,
+    message_id,
+):
+    cipher = create_gmail_content_cipher(context.encryption_key)
+
+    with context.session_factory() as session:
+        return GmailEmailRepository(
+            session,
+            cipher,
+        ).get_by_message_id(
+            user_id=context.user_id,
+            account_id=context.account_id,
+            message_id=message_id,
+        )
+
+
+def test_synchronization_api_persists_emails_and_counts_duplicates(
+    synchronization_api_context,
+):
+    context = synchronization_api_context
+
+    existing_message = create_sync_message(
+        context,
+        message_id=context.content.message_id,
+        thread_id=context.content.thread_id,
+    )
+
+    new_message = create_sync_message(
+        context,
+        message_id="sync-api-new-message",
+        thread_id="sync-api-new-thread",
+    )
+
+    context.sync_gmail_client.list_messages.return_value = GmailMessagePage(
+        messages=(
+            GmailMessageReference(
+                id=existing_message.id,
+                thread_id=existing_message.thread_id,
+            ),
+            GmailMessageReference(
+                id=new_message.id,
+                thread_id=new_message.thread_id,
+            ),
+            GmailMessageReference(
+                id="sync-api-unavailable-message",
+                thread_id="sync-api-unavailable-thread",
+            ),
+        ),
+        next_page_token="next-sync-page",
+        result_size_estimate=3,
+    )
+
+    context.sync_gmail_client.get_message.side_effect = [
+        existing_message,
+        new_message,
+        GmailMessageNotFoundError("Synthetic unavailable message"),
+    ]
+
+    response = submit_synchronization(context)
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "listed_count": 3,
+        "created_count": 1,
+        "duplicate_count": 1,
+        "unavailable_count": 1,
+        "next_page_token": "next-sync-page",
+    }
+
+    context.sync_gmail_client.list_messages.assert_called_once_with(
+        access_token=SecretStr(SYNC_ACCESS_TOKEN),
+        query=JOB_EMAIL_QUERY,
+        page_token=None,
+        max_results=25,
+    )
+
+    stored = read_synchronized_email(
+        context,
+        new_message.id,
+    )
+
+    assert stored is not None
+    assert stored.content.body_text == SYNC_EMAIL_BODY
+
+    original = read_synchronized_email(
+        context,
+        context.content.message_id,
+    )
+
+    assert original is not None
+    assert original.content == context.content
+
+    with context.session_factory() as session:
+        record = session.get(
+            GmailEmail,
+            stored.id,
+        )
+
+        assert record is not None
+        assert SYNC_EMAIL_BODY not in record.encrypted_content
+
+    context.sync_google_token_client.refresh_access_token.assert_not_called()
+
+    assert SYNC_ACCESS_TOKEN not in response.text
+    assert SYNC_REFRESH_TOKEN not in response.text
+    assert SYNC_EMAIL_BODY not in response.text
+    assert new_message.id not in response.text
+    assert context.ciphertext not in response.text
+
+
+def test_synchronization_api_passes_requested_pagination(
+    synchronization_api_context,
+):
+    context = synchronization_api_context
+
+    response = submit_synchronization(
+        context,
+        payload={
+            "page_size": 2,
+            "page_token": "previous-sync-page",
+        },
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "listed_count": 0,
+        "created_count": 0,
+        "duplicate_count": 0,
+        "unavailable_count": 0,
+        "next_page_token": None,
+    }
+
+    context.sync_gmail_client.list_messages.assert_called_once_with(
+        access_token=SecretStr(SYNC_ACCESS_TOKEN),
+        query=JOB_EMAIL_QUERY,
+        page_token="previous-sync-page",
+        max_results=2,
+    )
+
+
+def test_synchronization_api_prevents_duplicate_storage(
+    synchronization_api_context,
+):
+    context = synchronization_api_context
+
+    message = create_sync_message(
+        context,
+        message_id="sync-api-repeat-message",
+        thread_id="sync-api-repeat-thread",
+    )
+
+    context.sync_gmail_client.list_messages.return_value = GmailMessagePage(
+        messages=(
+            GmailMessageReference(
+                id=message.id,
+                thread_id=message.thread_id,
+            ),
+        ),
+        next_page_token=None,
+        result_size_estimate=1,
+    )
+
+    context.sync_gmail_client.get_message.return_value = message
+
+    first = submit_synchronization(context)
+
+    assert first.status_code == 200
+    assert first.json()["created_count"] == 1
+
+    original = read_synchronized_email(
+        context,
+        message.id,
+    )
+
+    second = submit_synchronization(context)
+
+    assert second.status_code == 200
+    assert second.json()["created_count"] == 0
+    assert second.json()["duplicate_count"] == 1
+
+    assert (
+        read_synchronized_email(
+            context,
+            message.id,
+        )
+        == original
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing_cookie",
+        "invalid_cookie",
+        "bearer_token",
+    ],
+)
+def test_synchronization_api_requires_authentication(
+    synchronization_api_context,
+    scenario,
+):
+    context = synchronization_api_context
+
+    authentication_headers = {
+        "missing_cookie": {},
+        "invalid_cookie": {
+            "Cookie": f"{SESSION_COOKIE}=invalid-token",
+        },
+        "bearer_token": {
+            "Authorization": (f"Bearer {context.issued.token.get_secret_value()}"),
+        },
+    }
+
+    response = submit_synchronization(
+        context,
+        headers={
+            "Origin": SYNC_ORIGIN,
+            "X-CareerPilot-CSRF": "1",
+            **authentication_headers[scenario],
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": SYNC_ORIGIN},
+        {"X-CareerPilot-CSRF": "1"},
+        {
+            "Origin": SYNC_ORIGIN,
+            "X-CareerPilot-CSRF": "0",
+        },
+        {
+            "Origin": "https://untrusted.example",
+            "X-CareerPilot-CSRF": "1",
+        },
+    ],
+)
+def test_synchronization_api_rejects_invalid_csrf_protection(
+    synchronization_api_context,
+    headers,
+):
+    context = synchronization_api_context
+
+    response = submit_synchronization(
+        context,
+        headers={
+            **cookie_headers(context.issued),
+            **headers,
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.headers["cache-control"] == "no-store"
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"page_size": 0},
+        {"page_size": 51},
+        {"page_size": True},
+        {"page_size": 1.5},
+        {"page_size": "2"},
+        {"page_size": None},
+        {"page_token": ""},
+        {"page_token": "   "},
+        {"page_token": "a" * 4097},
+        {"page_token": 123},
+        {"query": "arbitrary-email-search"},
+    ],
+)
+def test_synchronization_api_rejects_invalid_payload(
+    synchronization_api_context,
+    payload,
+):
+    context = synchronization_api_context
+
+    response = submit_synchronization(
+        context,
+        payload=payload,
+    )
+
+    assert response.status_code == 422
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "wrong_user",
+        "foreign_account",
+        "missing_account",
+    ],
+)
+def test_synchronization_api_rejects_unavailable_account(
+    synchronization_api_context,
+    scenario,
+):
+    context = synchronization_api_context
+
+    arguments = {
+        "wrong_user": {
+            "headers": synchronization_headers(context.outsider_session),
+        },
+        "foreign_account": {
+            "account_id": context.outsider_account_id,
+        },
+        "missing_account": {
+            "account_id": uuid4(),
+        },
+    }
+
+    response = submit_synchronization(
+        context,
+        **arguments[scenario],
+    )
+
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": "Connected Gmail account not found",
+    }
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+def test_synchronization_api_requires_gmail_read_permission(
+    synchronization_api_context,
+):
+    context = synchronization_api_context
+
+    save_sync_credentials(
+        context,
+        scopes=[
+            "https://www.googleapis.com/auth/gmail.send",
+        ],
+    )
+
+    response = submit_synchronization(context)
+
+    assert response.status_code == 403
+
+    assert response.json() == {
+        "detail": "Gmail read permission required",
+    }
+
+    assert response.headers["cache-control"] == "no-store"
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+def test_synchronization_api_requires_account_reconnection(
+    synchronization_api_context,
+):
+    context = synchronization_api_context
+
+    response = submit_synchronization(
+        context,
+        account_id=context.secondary_account_id,
+    )
+
+    assert response.status_code == 409
+
+    assert response.json() == {
+        "detail": "Google account reconnection required",
+    }
+
+    assert response.headers["cache-control"] == "no-store"
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status", "expected_detail"),
+    [
+        (
+            GmailAuthenticationError("Private provider authentication failure"),
+            409,
+            "Google account reconnection required",
+        ),
+        (
+            GmailForbiddenError("Private provider permission failure"),
+            403,
+            "Gmail read permission required",
+        ),
+        (
+            GmailQuotaError("Private provider quota failure"),
+            429,
+            "Gmail API quota limit reached",
+        ),
+        (
+            GmailAPIError("Private upstream failure"),
+            502,
+            "Unable to communicate with Gmail",
+        ),
+    ],
+)
+def test_synchronization_api_maps_provider_errors(
+    synchronization_api_context,
+    error,
+    expected_status,
+    expected_detail,
+):
+    context = synchronization_api_context
+
+    context.sync_gmail_client.list_messages.side_effect = error
+
+    response = submit_synchronization(context)
+
+    assert response.status_code == expected_status
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "detail": expected_detail,
+    }
+
+    assert str(error) not in response.text
+
+
+def test_synchronization_api_handles_disabled_google_oauth(
+    synchronization_api_context,
+):
+    context = synchronization_api_context
+
+    context.application.state.settings = create_sync_settings(
+        context,
+        google_client_id=None,
+        google_client_secret=None,
+        google_redirect_uri=None,
+    )
+
+    response = submit_synchronization(
+        context,
+        headers=review_headers(context.issued),
+    )
+
+    assert response.status_code == 503
+
+    assert response.json() == {
+        "detail": "Google OAuth is not configured",
+    }
+
+    assert response.headers["cache-control"] == "no-store"
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+def test_synchronization_api_handles_missing_encryption_key(
+    synchronization_api_context,
+):
+    context = synchronization_api_context
+
+    context.application.state.settings = create_sync_settings(
+        context,
+        email_encryption_key=None,
+    )
+
+    response = submit_synchronization(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+def test_synchronization_api_handles_database_failure(
+    synchronization_api_context,
+    monkeypatch,
+):
+    context = synchronization_api_context
+
+    monkeypatch.setattr(
+        ConnectedAccountRepository,
+        "get_by_id",
+        Mock(side_effect=SQLAlchemyError("Private account database failure")),
+    )
+
+    response = submit_synchronization(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert "Private account database failure" not in response.text
+
+    context.sync_gmail_client.list_messages.assert_not_called()
+
+
+def test_synchronization_api_handles_sync_service_failure(
+    synchronization_api_context,
+    monkeypatch,
+):
+    context = synchronization_api_context
+
+    monkeypatch.setattr(
+        GmailSyncService,
+        "sync_page",
+        Mock(side_effect=GmailSyncError("Private synchronization failure")),
+    )
+
+    response = submit_synchronization(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert "Private synchronization failure" not in response.text
+
+
+def test_synchronization_api_handles_credential_service_failure(
+    synchronization_api_context,
+    monkeypatch,
+):
+    context = synchronization_api_context
+
+    monkeypatch.setattr(
+        GoogleCredentialService,
+        "get_access_token",
+        Mock(side_effect=GoogleCredentialError("Private credential service failure")),
+    )
+
+    response = submit_synchronization(context)
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+
+    assert "Private credential service failure" not in response.text
+
+    context.sync_gmail_client.list_messages.assert_not_called()
